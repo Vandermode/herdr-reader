@@ -31,6 +31,49 @@ test('Files installs the same Reader implementation as the standalone pane', () 
     readFileSync(new URL('../mods/reader/main.js', import.meta.url), 'utf8'));
 });
 
+for (const { backend, wsl, on, native } of [
+  { backend: 'native Windows', wsl: null, on: null, native: true },
+  { backend: 'local WSL', wsl: 'Ubuntu', on: null, native: false },
+  { backend: 'SSH from Windows', wsl: null, on: 'lab', native: false },
+]) {
+  test(`listing and file actions use the workspace backend on ${backend}`, async () => {
+    const calls = [];
+    const entry = { name: 'notes.md', dir: false };
+    async function exec(command, args, options) {
+      calls.push([command, options?.on ?? null]);
+      const stdout = command === 'powershell' ? JSON.stringify(entry) : 'f\0notes.md\0';
+      return { code: 0, stdout };
+    }
+    const FileActions = new Function('View', 'Reader', 'exec', 'window', 'settings', source)(
+      class {}, class {}, exec, () => ({ platform: 'windows' }), () => ({ wsl }));
+    const view = new FileActions();
+    view.root = native ? 'C:/project' : '/home/test/project';
+    view.context = { cwd: view.root, on };
+    view.current = context => context === view.context;
+    view.entries = new Map();
+    view.folders = new Set();
+    await view.loadFolder('', view.context);
+    assert.deepEqual(view.entries.get(''), [entry]);
+    view.loadFolder = async () => {};
+
+    const jobs = [];
+    const cx = { notify() {}, spawn(fn) { jobs.push(fn(this)); } };
+    view.createInput = { value: () => 'new.md', set_value() {} };
+    view.beginCreate('file', cx);
+    view.createEntry(cx);
+    await Promise.all(jobs.splice(0));
+    assert.equal(view.createError, '');
+    await view.moveOnDisk(view.root + '/new.md', view.root + '/moved.md', view.context);
+    view.menu = { path: 'moved.md', dir: false };
+    view.requestDelete(cx);
+    view.deleteEntry(cx);
+    await Promise.all(jobs);
+    assert.equal(view.deleteError, '');
+    const commands = native ? Array(4).fill('powershell') : ['sh', 'sh', 'sh', 'rm'];
+    assert.deepEqual(calls, commands.map(command => [command, on]));
+  });
+}
+
 async function creationSetup(root) {
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');

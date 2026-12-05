@@ -16,8 +16,12 @@ const key = () => JSON.stringify(location());
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
 const PER_FOLDER = 500, TOTAL = 5000;
 
+function usesNativeWindows(on) {
+  return !on && window()?.platform === "windows" && !settings()?.wsl;
+}
+
 async function directory(path, on) {
-  if (!on && window()?.platform === "windows") {
+  if (usesNativeWindows(on)) {
     // Windows PowerShell otherwise uses the console code page; exec decodes UTF-8.
     // Reparse points keep directory attributes even when dangling; check their target.
     const r = await exec("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Where-Object Name -ne '.git' | Select-Object -First 501 | ForEach-Object { @{ name=$_.Name; dir=($_.PSIsContainer -and (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($_.Target -and [IO.Directory]::Exists(([IO.Path]::Combine([IO.Path]::GetDirectoryName($_.FullName), $_.Target[0])))))) } }) | ConvertTo-Json -Compress } '" + path.replaceAll("'", "''") + "'"]);
@@ -168,7 +172,7 @@ export default class Files extends View {
     cx.spawn(async cx => {
       try {
         let result;
-        if (!context.on && window()?.platform === "windows") {
+        if (usesNativeWindows(context.on)) {
           const quoted = "'" + path.replaceAll("'", "''") + "'";
           const command = kind === "folder"
             ? "New-Item -ItemType Directory -ErrorAction Stop -Path " + quoted + " | Out-Null"
@@ -283,7 +287,7 @@ export default class Files extends View {
 
   async moveOnDisk(from, to, context) {
     let result;
-    if (!context.on && window()?.platform === "windows") {
+    if (usesNativeWindows(context.on)) {
       const quote = value => "'" + value.replaceAll("'", "''") + "'";
       const command = "$ErrorActionPreference='Stop'; if (Test-Path -LiteralPath " + quote(to) + ") { throw 'An item with this name already exists' }; Move-Item -LiteralPath " + quote(from) + " -Destination " + quote(to) + " -ErrorAction Stop";
       result = await exec("powershell", ["-NoProfile", "-Command", command]);
@@ -475,7 +479,7 @@ export default class Files extends View {
       try {
         const absolute = `${context.cwd}/${path}`;
         let result;
-        if (!context.on && window()?.platform === "windows") {
+        if (usesNativeWindows(context.on)) {
           const quoted = "'" + absolute.replaceAll("'", "''") + "'";
           result = await exec("powershell", ["-NoProfile", "-Command", "$ErrorActionPreference='Stop'; Remove-Item -LiteralPath " + quoted + (dir ? " -Recurse" : "") + " -ErrorAction Stop"]);
         } else {
