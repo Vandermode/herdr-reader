@@ -30,7 +30,8 @@ function setup(options = { file: '/tmp/test.md' }, storage = new Map(), media = 
     async (path, text, expected) => {
       if (files.get(path) !== expected) throw new Error('File changed externally');
       files.set(path, text);
-    }, state, state, () => ({}), localStorage, media.exec, media.appHome, mkdir, writeFile, unlink);
+    }, state, state, () => ({}), localStorage, media.exec, media.appHome,
+    media.mkdir ?? mkdir, media.writeFile ?? writeFile, media.unlink ?? unlink);
   const view = new Viewer();
   view.init({}, cx);
   const settle = async () => { while (pending.length) await Promise.all(pending.splice(0)); };
@@ -104,6 +105,47 @@ test('opening an image cannot discard a dirty Markdown draft', async () => {
 
 const run = promisify(execFile);
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=', 'base64');
+
+test('Windows desktop and WSL use their own paths for the same remote preview', async () => {
+  const desktop = 'D:\\Herdr config';
+  const core = '/custom/d/Herdr config';
+  const file = '/work/figure.png';
+  const stored = new Map();
+  const requests = [];
+  const media = {
+    appHome: () => desktop,
+    async mkdir(folder) { assert.equal(folder, desktop + '/data/md-viewer'); },
+    async writeFile(path, json) { stored.set(path, json); },
+    async unlink(path) { assert.ok(stored.delete(path)); },
+    async exec(command, args, options) {
+      if (command === 'wslpath') {
+        assert.deepEqual(args, ['-u', 'D:/Herdr config']);
+        assert.equal(options, undefined);
+        return { code: 0, stdout: core + '\n' };
+      }
+      if (command === 'sh') {
+        assert.deepEqual(options, { on: 'server' });
+        assert.equal(args.at(-1), file);
+        return { code: 0, stdout: pixel.toString('base64') };
+      }
+      assert.equal(command, 'node');
+      assert.equal(args[0], core + '/mods/reader/renderer/render.mjs');
+      assert.ok(args[1].startsWith(core + '/data/md-viewer/request-'));
+      const request = JSON.parse(stored.get(desktop + args[1].slice(core.length)));
+      assert.equal(request.root, core);
+      assert.equal(request.file, file);
+      requests.push(request);
+      return { code: 0, stdout: JSON.stringify(request.listImages ? [file] : [{ type: 'image' }]) };
+    }
+  };
+  const { view, cx, settle } = setup({ file, on: 'server' }, new Map(), media);
+  view.prepareMedia(cx); await settle();
+  assert.equal(view.mediaError, '');
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].remoteImages[file].base64, pixel.toString('base64'));
+  assert.equal(view.media[0].type, 'image');
+  assert.equal(stored.size, 0);
+});
 
 async function remoteSetup(t, { markdown = false, fail = false } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'reader-ssh-'));

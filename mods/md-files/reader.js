@@ -4,6 +4,14 @@ import { focused, home, props, readTextFile, writeTextFile, theme, settings, exe
 
 import { writeFile, mkdir, unlink } from "fs/promises";
 
+// Herdr's file API runs on the desktop, but its local commands can run in WSL.
+async function rendererPath(path) {
+  if (!/^[a-z]:[\\/]/i.test(path)) return path;
+  const converted = await exec("wslpath", ["-u", path.replaceAll("\\", "/")]).catch(() => null);
+  const result = converted?.stdout.trim();
+  return converted?.code === 0 && result?.startsWith("/") ? result : path;
+}
+
 export default class Reader extends View {
   init(_props, cx) {
     const options = _props?.embedded ? _props : (props() || _props || {});
@@ -170,12 +178,16 @@ export default class Reader extends View {
     const machine = this.machine;
     const request = { text: this.text, file: this.file, root: appHome(), dark: settings().dark, imageFile: Boolean(this.isImage) };
     cx.spawn(async (cx) => {
-      const requestFile = appHome() + "/data/md-viewer/request-" + this.requestId + "-" + generation + ".json";
+      const requestName = "/data/md-viewer/request-" + this.requestId + "-" + generation + ".json";
+      const requestFile = request.root + requestName;
       try {
         await mkdir(appHome() + "/data/md-viewer", { recursive: true });
+        request.root = await rendererPath(request.root);
+        if (!machine) request.file = await rendererPath(request.file);
+        const rendererArgs = [request.root + "/mods/reader/renderer/render.mjs", request.root + requestName];
         if (machine) {
           await writeFile(requestFile, JSON.stringify({ ...request, listImages: true }));
-          const plan = await exec("node", [appHome() + "/mods/reader/renderer/render.mjs", requestFile]);
+          const plan = await exec("node", rendererArgs);
           if (plan.code !== 0) throw new Error(plan.stderr || "Could not resolve remote images");
           request.remoteImages = {};
           for (const path of JSON.parse(plan.stdout)) {
@@ -194,7 +206,7 @@ export default class Reader extends View {
         }
         if (generation !== this.mediaGeneration) return;
         await writeFile(requestFile, JSON.stringify(request));
-        const result = await exec("node", [appHome() + "/mods/reader/renderer/render.mjs", requestFile]);
+        const result = await exec("node", rendererArgs);
         if (result.code !== 0) throw new Error(result.stderr || "Renderer failed");
         const blocks = JSON.parse(result.stdout);
         if (generation === this.mediaGeneration) this.media = blocks;
