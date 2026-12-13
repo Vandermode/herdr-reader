@@ -4,21 +4,21 @@ file, page = sys.argv[1:]
 def fail(message):
     sys.exit(message)
 if not os.path.isabs(file) or not os.path.isfile(file) or not file.lower().endswith('.pdf'):
-    fail("远端 PDF 不存在或无法访问。")
+    fail("PDF not found or inaccessible.")
 def poppler(*args):
     try:
         result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env=dict(os.environ, LC_ALL='C'), timeout=22)
     except FileNotFoundError:
-        fail("远端缺少 Poppler (pdfinfo / pdftoppm)。")
+        fail("Poppler is missing on the host.")
     except subprocess.TimeoutExpired:
-        fail("远端 PDF 渲染超时。")
+        fail("PDF rendering timed out.")
     if result.returncode:
-        fail("无法打开 PDF，文件可能加密或损坏。")
+        fail("Cannot open this PDF. It may be encrypted or damaged.")
     return result.stdout
 match = re.search(rb'^Pages:\s+(\d+)', poppler('pdfinfo',file), re.M)
 if not match or not 1 <= int(page) <= int(match[1]):
-    fail("页码超出范围。")
+    fail("Page out of range.")
 # Leave headroom under the independent 8 MiB exec response limit.
 for pixels in ('2600', '1750'):
     png = poppler('pdftoppm','-cropbox','-singlefile','-f',page,'-l',page,
@@ -27,4 +27,4 @@ for pixels in ('2600', '1750'):
         sys.stdout.buffer.write(match[1]+b'\n'+png)
         break
 else:
-    fail("单页图像过大。")
+    fail("The rendered page is too large.")

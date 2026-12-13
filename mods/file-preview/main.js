@@ -3,6 +3,15 @@ import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
 import { appHome, exec, props, readTextFile, settings, theme, shared, setShared, focused, run, layout } from "herdr";
 import Reader from "./reader.js";
 
+// Herdr keeps appHome on Windows. Local exec runs in its WSL distribution.
+async function helper(name) {
+  const root = appHome();
+  if (!/^[a-z]:[\\/]/i.test(root)) return root + "/mods/file-preview/" + name;
+  const r = await exec("/usr/bin/wslpath", ["-u", root.replaceAll("\\", "/")]);
+  if (r.code !== 0 || !r.stdout.startsWith("/")) throw Error("Cannot locate Reader in WSL.");
+  return r.stdout.trim() + "/mods/file-preview/" + name;
+}
+
 // CSV/TSV, including quoted delimiters, doubled quotes and embedded newlines.
 function table(text, sep) {
   const rows = [];
@@ -49,14 +58,14 @@ class Document extends View {
     cx.spawn(async cx=>{
       try {
         if(this.pdf) {
-          const result=await exec("node",[appHome()+"/mods/file-preview/page.mjs",
+          const result=await exec("node",[await helper("page.mjs"),
             this.on || "",this.file,String(page)],{timeout:60000});
-          if(result.code!==0) throw Error(result.stderr.trim() || "PDF 预览失败");
+          if(result.code!==0) throw Error(result.stderr.trim() || "PDF preview failed");
           this.media=JSON.parse(result.stdout);
           this.count=this.media.count;
         } else {
           const text=await readTextFile(this.file,{on:this.on});
-          if(text===null) throw Error("无法读取文件，请检查路径、权限或文件大小（文本上限 1 MiB）。");
+          if(text===null) throw Error("Cannot read the file. Check the path, permissions and 1 MiB text limit.");
           this.text=text;
           this.rows=/\.[ct]sv$/i.test(this.file) ? table(text,/\.tsv$/i.test(this.file) ? "\t" : ",") : null;
           this.count=this.rows ? Math.max(1,Math.ceil((this.rows.length-1)/40)) : 1;
@@ -76,8 +85,8 @@ class Document extends View {
     this.opening=true; this.openError=""; cx.notify();
     cx.spawn(async cx=>{
       try {
-        const result=await exec("node",[appHome()+"/mods/file-preview/local.mjs",this.on||"",this.file],{timeout:300000});
-        if(result.code!==0) throw Error(result.stderr.trim()||"无法在本机打开");
+        const result=await exec("node",[await helper("local.mjs"),this.on||"",this.file],{timeout:300000});
+        if(result.code!==0) throw Error(result.stderr.trim()||"Cannot open locally");
         this.localPath=result.stdout.trim();
       }catch(e){ this.openError=String(e.message||e).slice(0,260); }
       finally{ this.opening=false; cx.notify(); }
@@ -113,8 +122,8 @@ class Document extends View {
     const scale=(cx,factor)=>{this.zoom=factor===1?1:Math.max(.05,Math.min(4,width/avail*factor));this.fit=false;cx.notify();};
     const close=()=>{if(props()?.docked){setShared("file-preview.current",null);run("layout.hide",{id:"document-preview"});}else run("pane.close");};
     const reload=cx=>{this.openError=""; if(this.reader)this.read(cx);else this.load(cx,this.page);};
-    const label=this.opening?"正在打开…":this.html?"浏览器打开":"本机打开";
-    const source=this.on?this.on:"本机";
+    const label=this.opening?"Opening…":"Open locally";
+    const source=this.on?this.on:"This computer";
     return v_flex().size_full().min_h(0).min_w(0).bg(t.surface).text_color(t.foreground).text_size(12.5)
       .on_size_change((s,cx)=>{if(s.width!==this.rawWidth || s.height!==this.rawHeight){this.rawWidth=s.width;this.rawHeight=s.height;this.width=s.width/(settings().zoom || 1);this.height=s.height/(settings().zoom || 1);cx.notify();}})
       .child(h_flex().h(60).px(15).gap(7).flex_none().items_center().border_b(1).border_color(t.border)
@@ -122,21 +131,21 @@ class Document extends View {
           .bg(this.pdf?"#e8574515":t.accent+"14").text_color(this.pdf?"#de5445":t.accent).child(icon("file",20)))
         .child(v_flex().flex_1().min_w(0).gap(3).pl(3).child(div().text_size(13.5).font_semibold().truncate().child(file))
           .child(div().text_size(11).text_color(t.muted).truncate().child(ext+"   ·   "+source)))
-        .child(button("open",this.on?"下载原文件的本地副本并打开，修改不会回传":"使用本机默认应用打开",cx=>this.local(cx),true,this.opening,label))
-        .when(!narrow,e=>e.child(button("reload","重新读取文件",reload,false,this.busy)))
-        .child(button("close","关闭预览",close)))
+        .child(button("open",this.on?"Open a local copy. Edits stay on this computer.":"Open in the default application",cx=>this.local(cx),true,this.opening,label))
+        .when(!narrow,e=>e.child(button("reload","Reload file",reload,false,this.busy)))
+        .child(button("close","Close preview",close)))
       .when(Boolean(m||this.rows),el=>el.child(h_flex().px(narrow?6:13).h(41).flex_none().gap(2).items_center().border_b(1).border_color(t.border)
-        .when(this.count>1,b=>b.child(button("prev","上一页",cx=>move(cx,this.page-1),false,this.busy||this.page===1)))
-        .child(div().px(6).text_color(t.muted).child(this.busy?"载入中…":this.page+" / "+this.count))
-        .when(this.count>1,b=>b.child(button("next","下一页",cx=>move(cx,this.page+1),false,this.busy||this.page===this.count)))
+        .when(this.count>1,b=>b.child(button("prev","Previous page",cx=>move(cx,this.page-1),false,this.busy||this.page===1)))
+        .child(div().px(6).text_color(t.muted).child(this.busy?"Loading…":this.page+" / "+this.count))
+        .when(this.count>1,b=>b.child(button("next","Next page",cx=>move(cx,this.page+1),false,this.busy||this.page===this.count)))
         .child(div().flex_1())
-        .when(Boolean(m),b=>b.child(button("minus","缩小",cx=>scale(cx,.8)))
+        .when(Boolean(m),b=>b.child(button("minus","Zoom out",cx=>scale(cx,.8)))
           .child(div().w(41).text_center().child(Math.round(width/avail*100)+"%"))
-          .child(button("plus","放大",cx=>scale(cx,1.25))).child(sep())
-          .child(button("fit","显示完整页面",cx=>{this.fit=true;cx.notify();},this.fit))
-          .child(button("width","适应栏宽",cx=>scale(cx,1),!this.fit&&this.zoom===1)))
+          .child(button("plus","Zoom in",cx=>scale(cx,1.25))).child(sep())
+          .child(button("fit","Fit page",cx=>{this.fit=true;cx.notify();},this.fit))
+          .child(button("width","Fit width",cx=>scale(cx,1),!this.fit&&this.zoom===1)))
         .when(Boolean(this.rows),b=>b.child(div().id("raw").cursor_pointer().px(9).py(5).rounded(6).text_color(t.accent)
-          .hover(s=>s.bg(t.hover)).on_click((_e,cx)=>{this.raw=!this.raw;cx.notify();}).child(this.raw?"显示表格":"查看原文")))))
+          .hover(s=>s.bg(t.hover)).on_click((_e,cx)=>{this.raw=!this.raw;cx.notify();}).child(this.raw?"Table":"Source")))))
       .when(Boolean(this.openError||this.error),e=>e.child(div().px(15).py(10).text_color(t.blocked).child(this.openError||this.error)))
       .child(m ? div().id("paper-"+this.page).flex_1().min_h(0).overflow_scroll().p(18).bg(settings().dark?"#17191e":"#eef0f3")
         .child(v_flex().w_full().when(width>avail,b=>b.w(width)).items_center().child(div().w(width).h(width*m.height/m.width).flex_none().shadow_md()
@@ -144,14 +153,14 @@ class Document extends View {
         : this.reader ? div().flex_1().min_h(0).child(this.reader)
         : this.rows && !this.raw ? this.grid(t) : this.editor ? Editor.new(this.editor).flex_1().min_h(0)
         : v_flex().flex_1().justify_center().items_center().gap(10).text_color(t.muted)
-          .child(icon("file",28)).child(this.busy?"正在载入文档…":"暂时无法预览")
-          .when(!this.busy,b=>b.child(button("reload","重新读取文件",reload,true,false,"重试"))))
+          .child(icon("file",28)).child(this.busy?"Loading document…":"Preview unavailable")
+          .when(!this.busy,b=>b.child(button("reload","Reload file",reload,true,false,"Retry"))))
       .child(h_flex().flex_none().h(35).px(12).gap(6).items_center().bg(t.surface).border_t(1).border_color(t.border)
         .text_color(t.muted).text_size(11)
-        .child(div().flex_1().min_w(0).truncate().child(this.copied?"已复制路径":this.file))
-        .child(button("copy","复制源文件路径",cx=>{cx.write_to_clipboard(this.file);this.copied=true;cx.notify();
+        .child(div().flex_1().min_w(0).truncate().child(this.copied?"Path copied":this.file))
+        .child(button("copy","Copy source path",cx=>{cx.write_to_clipboard(this.file);this.copied=true;cx.notify();
           cx.timer.after(1600,cx=>{this.copied=false;cx.notify();});}))
-        .when(narrow,e=>e.child(button("reload","刷新",reload,false,this.busy))));
+        .when(narrow,e=>e.child(button("reload","Refresh",reload,false,this.busy))));
   }
 }
 

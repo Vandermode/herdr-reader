@@ -245,11 +245,11 @@ export default class Reader extends View {
           .child(button("preview", "Read", (_e, cx) => { this.mode = "preview"; cx.notify(); }, this.mode === "preview"))
           .child(button("edit", "Edit", (_e, cx) => this.edit(cx), this.mode === "edit")))
         .when(Boolean(this.isImage && preview), el => el
-          .child(button("image-fit", this.actualSize ? "适应栏宽" : "原始尺寸", (_e, cx) => { this.actualSize = !this.actualSize; cx.notify(); }))
+          .child(button("image-fit", this.actualSize ? "Fit width" : "Actual size", (_e, cx) => { this.actualSize = !this.actualSize; cx.notify(); }))
           .child(div().text_color(t.muted).child(preview ? preview.width + " × " + preview.height : "")))
         .child(div().flex_1())
         .child(div().text_size(11).text_color(this.dirty() ? t.working : t.muted)
-          .child(this.dirty() ? "Unsaved draft" : this.machine ? "远端只读" : this.isImage ? "图片预览" : "Saved"))
+          .child(this.dirty() ? "Unsaved draft" : this.machine ? "Remote · Read only" : this.isImage ? "Image preview" : "Saved"))
         .when(this.dirty(), el => el
           .child(button("discard", "Discard", (_e, cx) => this.discard(cx)))
           .child(button("save", this.saving ? "Saving…" : "Save", (_e, cx) => this.save(cx), true)))))
@@ -260,7 +260,7 @@ export default class Reader extends View {
           .child(this.text !== null
             ? v_flex().gap(16).w_full()
               .when(this.isImage, el => el.items_center())
-              .when(this.mediaBusy, el => el.child(div().text_size(12).text_color(t.muted).child("正在载入…")))
+              .when(this.mediaBusy, el => el.child(div().text_size(12).text_color(t.muted).child("Loading…")))
               .when(Boolean(this.mediaError), el => el.child(div().text_color(t.blocked).child(this.mediaError)))
               .children((this.media || [{ type: "markdown", text: this.text }]).map((block, index) => {
                 if (block.type === "image") {
@@ -276,7 +276,7 @@ export default class Reader extends View {
               }))
             : v_flex().w_full().py(48).gap(12).items_center()
               .child(div().text_size(28).text_color(t.accent).child("▤"))
-              .child(div().text_size(20).font_semibold().child(this.loading ? "正在打开文档…" : "A little room to read"))
+              .child(div().text_size(20).font_semibold().child(this.loading ? "Opening document…" : "A little room to read"))
               .child(div().text_size(13).text_color(t.muted).child("Drop Markdown or an image here"))
               .child(div().text_size(12).text_color(t.dim).child("or enter a file path above"))));
   }

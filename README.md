@@ -6,25 +6,36 @@ A native Markdown and image reader for [Herdr](https://herdr.dev), with Markdown
 
 Available to the Herdr community through the `herdr-mod` topic. [RECIPE.md](RECIPE.md) describes how to build and install it from an empty folder.
 
-## Right-hand previews on macOS
+## Right-hand previews on macOS and Windows with WSL
 
-Use [Vandermode/herdr-setup](https://github.com/Vandermode/herdr-setup) to install the
+On macOS, use [Vandermode/herdr-setup](https://github.com/Vandermode/herdr-setup) to install the
 two preview mods and their matching main-powr layout. The standalone install below
 only installs Reader and optionally Files.
 
-Click a supported file link in Codex or Command-click a terminal path. The panel
-shows PDF pages, Markdown, images, tables and text. If Codex keeps its own file
-panel, use **右侧预览** in the pane header. The Codex adapter recognizes the
-English file-panel prompts in Codex CLI 0.177.1. Other versions may differ.
+Normal clicks stay in Codex. To open a supported terminal file link directly
+in Reader, use **Ctrl-click** on Windows or **Command-click** on macOS.
+The panel shows PDF pages, Markdown, images, tables and text. To move a file
+from the Codex sidebar to Reader, click **Preview** in the pane header.
+Only this button triggers the sidebar adapter, which recognizes the English
+file-panel prompts in Codex CLI 0.177.1. Other versions may differ.
 
-**本机打开** launches the system viewer. For a remote file this downloads an independent
-copy (up to 100 MiB) into a unique directory under ~/Library/Caches/Herdr/Opened Files.
+**Open locally** launches the system viewer. For a remote file this downloads an independent
+copy (up to 100 MiB) under ~/Library/Caches/Herdr/Opened Files on macOS or
+~/.cache/herdr-reader/opened in WSL.
 Edits stay local. Save important changes outside the cache. HTML opens in a browser
 on request, without copying adjacent assets. Remote PDF previews use python3,
 pdfinfo and pdftoppm on the server to transfer only the requested page.
-The Mac needs Node 22.16+ and the hc executable in ~/.local/bin.
+Both backends need Node 22.16+ and hc in ~/.local/bin.
 
-Run the preview tests with `node --test tests/preview.test.mjs`.
+On Windows, select Ubuntu WSL as the local Herdr backend. Install Reader
+and its renderer dependencies in the Windows Herdr configuration directory
+using WSL Node. Copy both mods/file-preview and mods/preview-pane there
+alongside mods/reader. Use the [main-powr layout](https://github.com/Vandermode/herdr-setup/blob/main/profile/main-powr.json)
+with its document-preview block, preview-pane header and file-preview link
+handler. WSL uses wslpath, Python 3 and Poppler (poppler-utils on Ubuntu)
+for local rendering. Opening documents in Windows requires WSL interop.
+
+Run the preview tests with `node --test tests/preview*.test.mjs`.
 
 ## Install
 

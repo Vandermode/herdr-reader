@@ -17,11 +17,12 @@ function sidebar(detail=false) {
   const footer=lines(id,total-3,3).join(" ");
   const pathView=footer.includes("hide path") && footer.includes("copy path");
   if(!pathView && !footer.includes("show path")) return null;
+  // Ordinary clicks belong to Codex. The timer only controls button visibility.
+  if(!detail) return {id,tab:f.tab,pathView};
   const start=p.scroll ? total-p.scroll.len : 0;
-  const top=lines(id,Math.max(0,start),detail||pathView?16:3);
+  const top=lines(id,Math.max(0,start),16);
   const missing=top[2]==="No preview available for this file";
-  const state={id,tab:f.tab,pathView,missing,header:top[0]};
-  if(missing && !detail) return sidebar(true);
+  const state={id,tab:f.tab,pathView,missing};
   if(missing || (pathView && top[2]==="File path")) {
     const parts=[];
     for(let i=4;i<top.length && top[i];i++) parts.push(top[i]);
@@ -51,7 +52,7 @@ function show(view,s,cx) {
 function dock(view,s,cx) {
   // Only collapse an actual Codex file panel. Never send Escape (interrupt).
   if(!focusedHere(s)) { view.waiting=false; return; }
-  const now=sidebar();
+  const now=sidebar(true);
   if(!now || now.pathView || (s.missing && now.path!==s.path)) {show(view,s,cx);return;}
   run("terminal.send_key",{terminal:s.id,keys:"ctrl-x"});
   let tries=0;
@@ -66,34 +67,10 @@ function dock(view,s,cx) {
   };
   cx.timer.after(80,check);
 }
-export function observe(view,event,cx){
-  const b=event.bounds, pos=event.position;
-  if(!view.codex || view.waiting || !b || pos.x<b.x || pos.x>=b.x+b.width || pos.y<b.y+b.height)return;
-  const clicked=focused()?.terminal;
-  const old=view.currentHeader;
-  // Only promote a newly opened, supported file tab following a terminal click.
-  for(const delay of [140,380,780])cx.timer.after(delay,cx=>{
-    if(view.waiting || !view.codex || !window()?.active || clicked!==focused()?.terminal)return;
-    const s=sidebar();
-    if(!s || s.pathView || !s.header || old===s.header || !s.header.split("×").some(t=>supported.test(t.trim())))return;
-    if(view.promoted===s.header)return;
-    view.promoted=s.header;
-    preview(view,cx);
-  });
-}
 export function poll(view,cx) {
   if(!window()?.visible || !view.codex || view.waiting) return;
-  const s=sidebar();
-  view.currentHeader=s?.header;
-  const label=s ? "右侧预览" : "";
+  const label=sidebar() ? "Preview" : "";
   if(view.label!==label) { view.label=label; cx.notify(); }
-  if(!s) {view.last=""; view.promoted="";return;}
-  if(s.pathView) return;
-  const file=s.missing && /\.pdf$/i.test(s.path||"") ? s.path : "";
-  if(file && file!==view.last && window()?.active) {
-    view.last=file;
-    preview(view,cx);
-  } else if(!file) view.last="";
 }
 export function preview(view,cx) {
   if(view.waiting) return;
@@ -121,7 +98,7 @@ export function preview(view,cx) {
   cx.timer.after(100,check);
 }
 function explain(view,cx) {
-  view.notice="请检查文件类型或路径";
+  view.notice="Check the file type and path";
   cx.notify();
   cx.timer.after(2600,cx=>{view.notice="";cx.notify();});
 }

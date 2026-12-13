@@ -1,7 +1,7 @@
-import {poll,preview,observe} from "./sidebar.js";
+import {poll,preview} from "./sidebar.js";
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home } from "herdr";
+import { panes, props, run, theme, home, window } from "herdr";
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -74,7 +74,6 @@ export default class Pane extends View {
       .when(!background, el => el.bg(t.background))
       .text_size(12.5)
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
-      .on_window_mouse_up("left",(ev,cx)=>observe(this,ev,cx))
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background ? 1 : 0.6).child(pic)))
       .child(div().flex_none().truncate().max_w(260).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))
@@ -88,7 +87,7 @@ export default class Pane extends View {
       .when(Boolean(this.codex && this.label),el=>el.child(div().id("preview").flex_none().px(8).py(4).gap(5).flex().items_center()
         .rounded(6).bg(base.accent+"12").text_color(base.accent).cursor_pointer()
         .hover(s=>s.bg(base.accent+"25")).child(svg("mods/pane/split-right.svg").size(13))
-        .tooltip("在右侧打开 Codex 当前文件")
+        .tooltip("Open this file in Reader. " + (window()?.platform === "macos" ? "Cmd" : "Ctrl") + "-click a terminal file link to open it directly.")
         .on_click((_e,cx)=>{cx.stop_propagation();preview(this,cx);}).child(this.notice||this.label)))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
