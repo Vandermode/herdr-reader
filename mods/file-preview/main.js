@@ -1,0 +1,177 @@
+import { View, div, svg, image } from "gpui-kit";
+import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
+import { appHome, exec, props, readTextFile, settings, theme, shared, setShared, focused, run, layout } from "herdr";
+import Reader from "./reader.js";
+
+// CSV/TSV, including quoted delimiters, doubled quotes and embedded newlines.
+function table(text, sep) {
+  const rows = [];
+  let row = [], field = "", quoted = false;
+  text = text.replace(/^\uFEFF/,"").replace(/\r\n?/g,"\n");
+  for(let i=0;i<text.length;i++) {
+    const c=text[i];
+    if(c==='"' && (quoted || !field)) {
+      if(quoted && text[i+1]==='"') { field+='"'; i++; }
+      else quoted=!quoted;
+    } else if(!quoted && (c===sep || c==="\n")) {
+      row.push(field); field="";
+      if(row.length>48) return null;
+      if(c==="\n") { rows.push(row); row=[]; }
+    } else field+=c;
+  }
+  if(row.length || field) rows.push([...row,field]);
+  return rows.length && !quoted && row.length<48 ? rows : null;
+}
+
+class Document extends View {
+  init(options,cx) {
+    const p=options || {};
+    this.file=p.file || ""; this.on=p.on || null;
+    this.pdf=/\.pdf$/i.test(this.file);
+    this.html=/\.html?$/i.test(this.file);
+    this.page=this.pdf ? p.page || 1 : 1;
+    this.zoom=1; this.fit=true; this.width=800; this.height=650;
+    this.error=""; this.busy=false;
+    this.refreshKey=0;
+    if(/\.(md|markdown|png|jpe?g|gif|webp|svg|avif|tiff?)$/i.test(this.file)) this.read(cx);
+    else if(this.file) this.load(cx,this.page);
+  }
+
+  read(cx) {
+    this.reader?.release();
+    this.reader=cx.new(Reader,{file:this.file,on:this.on,embedded:true});
+    cx.notify();
+  }
+
+  load(cx,page) {
+    if(this.busy) return;
+    this.busy=true; this.error=""; cx.notify();
+    cx.spawn(async cx=>{
+      try {
+        if(this.pdf) {
+          const result=await exec("node",[appHome()+"/mods/file-preview/page.mjs",
+            this.on || "",this.file,String(page)],{timeout:60000});
+          if(result.code!==0) throw Error(result.stderr.trim() || "PDF 预览失败");
+          this.media=JSON.parse(result.stdout);
+          this.count=this.media.count;
+        } else {
+          const text=await readTextFile(this.file,{on:this.on});
+          if(text===null) throw Error("无法读取文件，请检查路径、权限或文件大小（文本上限 1 MiB）。");
+          this.text=text;
+          this.rows=/\.[ct]sv$/i.test(this.file) ? table(text,/\.tsv$/i.test(this.file) ? "\t" : ",") : null;
+          this.count=this.rows ? Math.max(1,Math.ceil((this.rows.length-1)/40)) : 1;
+          page=Math.min(page,this.count);
+          this.editor?.release();
+          this.editor=EditorState.new({readonly:true,value:text,language:this.file.split(".").pop(),
+            font_family:settings().font_family,font_size:13,soft_wrap:!this.rows && !this.html});
+        }
+        this.page=page;
+      } catch(e) { this.error=String(e.message || e).slice(0,360); }
+      finally { this.busy=false; cx.notify(); }
+    });
+  }
+
+  local(cx) {
+    if(this.opening)return;
+    this.opening=true; this.openError=""; cx.notify();
+    cx.spawn(async cx=>{
+      try {
+        const result=await exec("node",[appHome()+"/mods/file-preview/local.mjs",this.on||"",this.file],{timeout:300000});
+        if(result.code!==0) throw Error(result.stderr.trim()||"无法在本机打开");
+        this.localPath=result.stdout.trim();
+      }catch(e){ this.openError=String(e.message||e).slice(0,260); }
+      finally{ this.opening=false; cx.notify(); }
+    });
+  }
+
+  grid(t) {
+    const rows=[this.rows[0],...this.rows.slice(1+(this.page-1)*40,1+this.page*40)];
+    const widths=Array.from({length:Math.max(...rows.map(r=>r.length))},(_,j)=>
+      Math.max(86,Math.min(350,22+Math.max(...rows.map(r=>(r[j]||"").replace(/[^\x00-\x7f]/g,"xx").length))*8)));
+    return div().id("grid"+this.page).flex_1().min_h(0).overflow_scroll().child(
+      v_flex().w(widths.reduce((x,y)=>x+y,0)).children(rows.map((r,i)=>
+        h_flex().flex_none().bg(!i?t.selected:i%2?t.surface:t.background).children(widths.map((w,j)=>
+          div().id("cell-"+i+"-"+j).flex_none().w(w).px(10).py(8).truncate().text_size(13)
+            .when(i===0,el=>el.font_semibold()).cursor_pointer().hover(s=>s.bg(t.hover))
+            .on_click((_e,cx)=>cx.write_to_clipboard(r[j]||"")).child(r[j]||""))))));
+  }
+
+  render(cx) {
+    const t=theme(), m=this.media, narrow=this.width<480;
+    const file=this.file.split("/").pop(), ext=file.split(".").pop().toUpperCase();
+    const icon=(name,size=16)=>svg("mods/file-preview/"+name+".svg").size(size).flex_none();
+    const button=(id,tip,action,active=false,disabled=false,label="")=>h_flex().id(id).h(28)
+      .when(!label,e=>e.w(28)).when(!!label,e=>e.px(10)).gap(5).items_center().justify_center().flex_none()
+      .rounded(7).bg(active?t.accent+"17":"#00000000").text_color(disabled?t.dim:active?t.accent:t.foreground)
+      .when(!disabled,el=>el.cursor_pointer().tooltip(tip).hover(s=>s.bg(active?t.accent+"28":t.hover).text_color(t.accent))
+        .on_click((_e,cx)=>action(cx)))
+      .child(icon(id)).when(!!label,e=>e.child(label));
+    const sep=()=>div().w(1).h(15).mx(5).bg(t.border);
+    const move=(cx,n)=>{if(this.pdf) this.load(cx,n); else { this.page=n; cx.notify(); }};
+    const avail=Math.max(100,this.width-40);
+    const width=m && this.fit ? Math.min(avail,Math.max(110,this.height-164)*m.width/m.height) : avail*this.zoom;
+    const scale=(cx,factor)=>{this.zoom=factor===1?1:Math.max(.05,Math.min(4,width/avail*factor));this.fit=false;cx.notify();};
+    const close=()=>{if(props()?.docked){setShared("file-preview.current",null);run("layout.hide",{id:"document-preview"});}else run("pane.close");};
+    const reload=cx=>{this.openError=""; if(this.reader)this.read(cx);else this.load(cx,this.page);};
+    const label=this.opening?"正在打开…":this.html?"浏览器打开":"本机打开";
+    const source=this.on?this.on:"本机";
+    return v_flex().size_full().min_h(0).min_w(0).bg(t.surface).text_color(t.foreground).text_size(12.5)
+      .on_size_change((s,cx)=>{if(s.width!==this.rawWidth || s.height!==this.rawHeight){this.rawWidth=s.width;this.rawHeight=s.height;this.width=s.width/(settings().zoom || 1);this.height=s.height/(settings().zoom || 1);cx.notify();}})
+      .child(h_flex().h(60).px(15).gap(7).flex_none().items_center().border_b(1).border_color(t.border)
+        .child(h_flex().size(34).rounded(9).items_center().justify_center().flex_none()
+          .bg(this.pdf?"#e8574515":t.accent+"14").text_color(this.pdf?"#de5445":t.accent).child(icon("file",20)))
+        .child(v_flex().flex_1().min_w(0).gap(3).pl(3).child(div().text_size(13.5).font_semibold().truncate().child(file))
+          .child(div().text_size(11).text_color(t.muted).truncate().child(ext+"   ·   "+source)))
+        .child(button("open",this.on?"下载原文件的本地副本并打开，修改不会回传":"使用本机默认应用打开",cx=>this.local(cx),true,this.opening,label))
+        .when(!narrow,e=>e.child(button("reload","重新读取文件",reload,false,this.busy)))
+        .child(button("close","关闭预览",close)))
+      .when(Boolean(m||this.rows),el=>el.child(h_flex().px(narrow?6:13).h(41).flex_none().gap(2).items_center().border_b(1).border_color(t.border)
+        .when(this.count>1,b=>b.child(button("prev","上一页",cx=>move(cx,this.page-1),false,this.busy||this.page===1)))
+        .child(div().px(6).text_color(t.muted).child(this.busy?"载入中…":this.page+" / "+this.count))
+        .when(this.count>1,b=>b.child(button("next","下一页",cx=>move(cx,this.page+1),false,this.busy||this.page===this.count)))
+        .child(div().flex_1())
+        .when(Boolean(m),b=>b.child(button("minus","缩小",cx=>scale(cx,.8)))
+          .child(div().w(41).text_center().child(Math.round(width/avail*100)+"%"))
+          .child(button("plus","放大",cx=>scale(cx,1.25))).child(sep())
+          .child(button("fit","显示完整页面",cx=>{this.fit=true;cx.notify();},this.fit))
+          .child(button("width","适应栏宽",cx=>scale(cx,1),!this.fit&&this.zoom===1)))
+        .when(Boolean(this.rows),b=>b.child(div().id("raw").cursor_pointer().px(9).py(5).rounded(6).text_color(t.accent)
+          .hover(s=>s.bg(t.hover)).on_click((_e,cx)=>{this.raw=!this.raw;cx.notify();}).child(this.raw?"显示表格":"查看原文")))))
+      .when(Boolean(this.openError||this.error),e=>e.child(div().px(15).py(10).text_color(t.blocked).child(this.openError||this.error)))
+      .child(m ? div().id("paper-"+this.page).flex_1().min_h(0).overflow_scroll().p(18).bg(settings().dark?"#17191e":"#eef0f3")
+        .child(v_flex().w_full().when(width>avail,b=>b.w(width)).items_center().child(div().w(width).h(width*m.height/m.width).flex_none().shadow_md()
+          .bg("#ffffff").child(image(m.path).w(width).h(width*m.height/m.width))))
+        : this.reader ? div().flex_1().min_h(0).child(this.reader)
+        : this.rows && !this.raw ? this.grid(t) : this.editor ? Editor.new(this.editor).flex_1().min_h(0)
+        : v_flex().flex_1().justify_center().items_center().gap(10).text_color(t.muted)
+          .child(icon("file",28)).child(this.busy?"正在载入文档…":"暂时无法预览")
+          .when(!this.busy,b=>b.child(button("reload","重新读取文件",reload,true,false,"重试"))))
+      .child(h_flex().flex_none().h(35).px(12).gap(6).items_center().bg(t.surface).border_t(1).border_color(t.border)
+        .text_color(t.muted).text_size(11)
+        .child(div().flex_1().min_w(0).truncate().child(this.copied?"已复制路径":this.file))
+        .child(button("copy","复制源文件路径",cx=>{cx.write_to_clipboard(this.file);this.copied=true;cx.notify();
+          cx.timer.after(1600,cx=>{this.copied=false;cx.notify();});}))
+        .when(narrow,e=>e.child(button("reload","刷新",reload,false,this.busy))));
+  }
+}
+
+export default class Preview extends View {
+  render(cx) {
+    const opts=props()||{};
+    const p=opts.docked ? shared("file-preview.current") : opts;
+    const current=focused()?.tab;
+    const valid=p?.file && (!opts.docked || !p.tab || !current || current===p.tab);
+    const key=valid ? (p.id||p.file) : null;
+    if(key!==this.key && (valid || opts.docked)){
+      this.key=key;
+      cx.timer.after(10,cx=>{
+        if(this.key!==key)return;
+        this.doc?.release(); this.doc=null;
+        if(valid) this.doc=cx.new(Document,p);
+        else if(opts.docked)run("layout.hide",{id:"document-preview"});
+        cx.notify();
+      });
+    }
+    return this.doc && valid ? div().size_full().child(this.doc) : div();
+  }
+}

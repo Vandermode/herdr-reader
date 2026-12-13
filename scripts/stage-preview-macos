@@ -1,0 +1,16 @@
+#!/bin/bash
+# Called by herdr-setup on an empty staging area before publishing the profile.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+dest="$1"
+mkdir -p "$dest"
+for mod in file-preview preview-pane; do
+  mkdir "$dest/$mod"
+  for src in "$root/mods/$mod/"*; do
+    case "$src" in
+      *.d.ts|*/jsconfig.json|*/render-mac) continue ;;
+      *.js|*.svg|*.mjs|*.py|*.swift|*/mod.json|*/LICENSE|*/NOTICE) cp "$src" "$dest/$mod/" ;;
+    esac
+  done
+done
+swiftc -O "$dest/file-preview/render.swift" -o "$dest/file-preview/render-mac"

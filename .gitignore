@@ -4,3 +4,4 @@ herdr-shot.png
 *.d.ts
 jsconfig.json
 node_modules/
+/mods/file-preview/render-mac

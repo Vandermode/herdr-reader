@@ -1,0 +1,4 @@
+The header in main.js adapts the Apache-2.0 licensed sheet-pane mod from
+herdrdev/herdr-app v0.1.21 (defaults/mods/sheet-pane/main.js).
+Modifications add a Codex file preview command and sidebar integration.
+https://github.com/herdrdev/herdr-app/tree/v0.1.21/defaults/mods/sheet-pane
