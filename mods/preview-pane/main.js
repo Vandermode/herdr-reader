@@ -1,4 +1,4 @@
-import {poll,preview} from "./sidebar.js";
+import {poll,preview,previewMath} from "./sidebar.js";
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home, window } from "herdr";
@@ -84,6 +84,11 @@ export default class Pane extends View {
         .child(svg("mods/pane/unzoom.svg").size(12))
         .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
       .child(div().flex_1().truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
+      .when(this.codex,el=>el.child(div().id("preview-math").flex_none().px(8).py(4).rounded(6)
+        .text_color(base.accent).cursor_pointer().hover(s=>s.bg(base.accent+"14"))
+        .tooltip("Typeset LaTeX from the selection or current terminal view in Reader")
+        .on_click((_e,cx)=>{cx.stop_propagation();previewMath(this,cx);})
+        .child(this.mathNotice || (this.mathBusy ? "Rendering…" : "∑ Math"))))
       .when(Boolean(this.codex && this.label),el=>el.child(div().id("preview").flex_none().px(8).py(4).gap(5).flex().items_center()
         .rounded(6).bg(base.accent+"12").text_color(base.accent).cursor_pointer()
         .hover(s=>s.bg(base.accent+"25")).child(svg("mods/pane/split-right.svg").size(13))

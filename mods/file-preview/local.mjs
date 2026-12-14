@@ -2,7 +2,8 @@
 import {spawnSync} from "node:child_process";
 import {homedir} from "node:os";
 import {join,basename} from "node:path";
-import {mkdirSync,mkdtempSync,appendFileSync,rmSync,statSync,readFileSync} from "node:fs";
+import {mkdirSync,mkdtempSync,appendFileSync,rmSync,statSync,readFileSync,copyFileSync,constants} from "node:fs";
+import {remoteCache} from "./cache.mjs";
 const [machine,file,mode] = process.argv.slice(2);
 const mac=process.platform==="darwin";
 const fail=m=>{throw new Error(m)};
@@ -21,12 +22,20 @@ function copy(){
   mkdirSync(root,{recursive:true,mode:0o700});
   const dir=mkdtempSync(join(root,"view-")),path=join(dir,basename(file));
   try{
+    // Never reuse or overwrite an editable copy. Only the private original is cached.
+    const cache=remoteCache(join(root,"..","originals"),"original",machine,file);
+    const cached=cache.get();
+    if(cached?.version===version && statSync(cached.path).size===size){
+      copyFileSync(cached.path,path,constants.COPYFILE_EXCL);
+      return path;
+    }
     appendFileSync(path,"",{flag:"wx",mode:0o600});
     for(let offset=0;offset<size;){
       const bytes=read(version,offset);
       if(bytes.length!==Math.min(4*1024*1024,size-offset)) fail("Incomplete transfer. Please retry.");
       appendFileSync(path,bytes); offset+=bytes.length;
     }
+    try { cache.put(version,path); } catch {} // A successful download can still be opened.
     return path;
   }catch(e){rmSync(dir,{recursive:true,force:true});throw e}
 }

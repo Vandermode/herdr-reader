@@ -5,6 +5,39 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from '../renderer/node_modules/sharp/lib/index.js';
 import { render, remoteImagePaths } from '../renderer/render.mjs';
+import { remoteCache } from '../renderer/remote-cache.mjs';
+
+test('cached pages are scoped to a source and expire or recover from corruption', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'reader-pages-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const page = (machine, file, n) => remoteCache(root, 'pdf', machine, file, n);
+  const first = page('a', '/x.pdf', 1), data = Buffer.from('content');
+  const name = first.put('v1', data, 2);
+  assert.deepEqual(first.get().bytes, data);
+  assert.equal(page('b', '/x.pdf', 1).get(), null);
+  assert.equal(page('a', '/x.pdf', 2).get(), null);
+  assert.equal(page('a', '/y.pdf', 1).get(), null);
+  const file = path.join(root, name);
+  await writeFile(file, 'damaged');
+  assert.equal(first.get(), null);
+  first.put('v2', data, 3);
+  assert.equal(first.get().count, 3);
+  await utimes(file, new Date(0), new Date(0));
+  assert.equal(first.get(), null);
+});
+
+test('display math renders locally, keeps fenced source and recovers from invalid syntax', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'reader-math-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const request = { root, file: path.join(root,'report.md'),
+    text: 'Intro\n\n\\[\nW=\\mathcal F^{-1}\\left[\\frac{U}{G}\\right]\n\\]\n\n$$\\underbrace{G}_{\\text{高斯光束}}$$\n\n' +
+          '~~~tex\nx^2\n~~~\n\nAfter\n\n~~~js\n$$literal$$\n~~~\n\n$$\\unknownCommand$$' };
+  const blocks = await render(request);
+  assert.equal(blocks.filter(b => b.type === 'image').length, 3);
+  const text = blocks.map(b => b.text || '').join('');
+  assert.match(text, /Intro[\s\S]+After[\s\S]+literal[\s\S]+unknownCommand/);
+  assert.deepEqual(await render(request),blocks);
+});
 
 test('relative and reference images render; code examples stay literal; missing images report errors', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'md-viewer-'));

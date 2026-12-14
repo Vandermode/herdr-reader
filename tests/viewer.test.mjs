@@ -157,7 +157,12 @@ async function remoteSetup(t, { markdown = false, fail = false } = {}) {
     calls.push({ command, args, options });
     if (command === 'sh' && fail) throw new Error('SSH connection lost');
     const argv = command === 'node' ? [fileURLToPath(new URL('../renderer/render.mjs', import.meta.url)), args[1]] : args;
-    try { return { code: 0, ...await run(command, argv, { maxBuffer: 8 * 1024 * 1024 }) }; }
+    const call = calls.at(-1);
+    try {
+      const result = await run(command, argv, { maxBuffer: 8 * 1024 * 1024 });
+      call.payload = result.stdout;
+      return { code: 0, ...result };
+    }
     catch (e) { return { code: e.code, stdout: e.stdout, stderr: e.stderr }; }
   } };
   return { ...setup({ file, on: 'server' }, new Map(), media), root, calls };
@@ -173,6 +178,18 @@ test('SSH image preview transfers binary safely, renders locally, and refreshes'
   assert.deepEqual(remote.options, { on: 'server' });
   assert.equal(remote.args.at(-1), view.file);
   assert.ok(calls.filter(c => c.command === 'node').every(c => c.options === undefined));
+  const repeat = async () => {
+    view.mediaKey = ''; view.reload(cx); view.prepareMedia(cx); await settle();
+    return calls.filter(c => c.command === 'sh').at(-1).payload;
+  };
+  if (process.platform === 'linux') {
+    assert.equal((await repeat()).trim(), 'unchanged');
+    assert.equal(view.media[0].type, 'image');
+    view.forceMedia = true;
+    assert.ok((await repeat()).includes(pixel.toString('base64').slice(0,32)));
+    await writeFile(view.file, Buffer.concat([pixel, Buffer.from('new data')]));
+    assert.notEqual((await repeat()).trim(), 'unchanged');
+  }
   assert.deepEqual(await readdir(path.join(root, 'data/md-viewer')), ['media']);
   await unlink(view.file);
   view.mediaKey = ''; view.reload(cx); view.prepareMedia(cx); await settle();

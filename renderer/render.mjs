@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { marked } from 'marked';
 import sharp from 'sharp';
+import { remoteCache } from './remote-cache.mjs';
 const run = promisify(execFile);
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -47,7 +48,24 @@ async function cleanupCache(cache) {
   }
 }
 
-export async function render({ text, file, root, dark = false, imageFile = false, remoteImages }) {
+function imagePlan(request) {
+  const paths = remoteImagePaths(request);
+  if (!request.machine) return paths;
+  const dir = path.join(request.root, 'data/md-viewer/media');
+  return paths.map(file => {
+    const cached = !request.refresh && remoteCache(dir, 'image', request.machine, file).get();
+    return { file, version: cached?.version || '' };
+  });
+}
+
+async function equations(tex, root, dark) {
+  const { typeset } = await import('./math.mjs');
+  const result = await typeset(tex, root, dark);
+  await cleanupCache(path.join(root, 'data/md-viewer/media')).catch(() => {});
+  return result;
+}
+
+export async function render({ text, file, root, dark = false, imageFile = false, remoteImages, machine }) {
   const cache = path.join(root, 'data/md-viewer/media');
   await mkdir(cache, { recursive: true });
   const blocks = [];
@@ -59,7 +77,7 @@ export async function render({ text, file, root, dark = false, imageFile = false
   };
   async function picture(source, alt, diagram = false) {
     try {
-      let bytes;
+      let bytes, remote, version;
       if (diagram) {
         const key = createHash('sha256').update('transparent-2x-v2:' + source + dark).digest('hex');
         const output = path.join(cache, key + '.png');
@@ -85,13 +103,24 @@ export async function render({ text, file, root, dark = false, imageFile = false
           const entry = remoteImages[resolved];
           if (!entry) throw new Error('Remote image was not fetched');
           if (entry.error) throw new Error(entry.error);
+          if (machine && entry.version) {
+            remote = remoteCache(cache, 'image', machine, resolved);
+            version = entry.version;
+            if (entry.unchanged) {
+              const hit = remote.get();
+              if (hit?.version !== version) throw new Error('Image cache changed. Refresh to retry.');
+              blocks.push({ type: 'image', path: 'data/md-viewer/media/' + hit.name,
+                width: hit.bytes.readUInt32BE(16), height: hit.bytes.readUInt32BE(20), pixelRatio: 1, alt });
+              return;
+            }
+          }
           bytes = Buffer.from(entry.base64, 'base64');
           if (bytes.length > MAX_REMOTE_IMAGE_BYTES) throw new Error('Remote image exceeds the 5 MiB preview limit');
         } else bytes = await readFile(resolved);
       }
       const png = await sharp(bytes, { limitInputPixels: 40000000 }).rotate().resize({ width: diagram ? 3200 : 1600, height: diagram ? 4800 : 2400, fit: 'inside', withoutEnlargement: true }).png().toBuffer({ resolveWithObject: true });
-      const name = createHash('sha256').update(png.data).digest('hex') + '.png';
-      await writeFile(path.join(cache, name), png.data);
+      const name = remote ? remote.put(version, png.data) : createHash('sha256').update(png.data).digest('hex') + '.png';
+      if (!remote) await writeFile(path.join(cache, name), png.data);
       blocks.push({ type: 'image', path: 'data/md-viewer/media/' + name, width: png.info.width, height: png.info.height, pixelRatio: diagram ? 2 : 1, alt });
     } catch (error) {
       blocks.push({ type: 'error', text: `${diagram ? 'Mermaid diagram' : 'Image' + (alt ? ' “' + alt + '”' : '')}: ${String(error.message).slice(0, 300)}` });
@@ -99,7 +128,13 @@ export async function render({ text, file, root, dark = false, imageFile = false
     }
   }
   if (imageFile) await picture(file, path.basename(file));
+  const math = [];
   for (const token of imageFile ? [] : marked.lexer(text)) {
+    if (token.type === 'code' && /^(math|latex|tex)$/i.test(token.lang?.trim()) && math.length < 32) {
+      math.push({ index: blocks.length, tex: token.text });
+      blocks.push({ type: 'equation', text: token.raw });
+      continue;
+    }
     if (token.type === 'code' && token.lang?.trim().toLowerCase() === 'mermaid') {
       await picture(token.text, 'Mermaid diagram', true);
       continue;
@@ -108,6 +143,18 @@ export async function render({ text, file, root, dark = false, imageFile = false
     const images = [];
     marked.walkTokens([token], child => { if (child.type === 'image') images.push(child); });
     let rest = token.raw;
+    if (!images.length && token.type === 'paragraph') {
+      const display = /(?:^|\n)[ \t]*(?:\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$)[ \t]*(?=\n|$)/g;
+      let offset = 0;
+      for (const match of rest.matchAll(display)) {
+        if (math.length >= 32) break;
+        markdown(rest.slice(offset, match.index));
+        math.push({ index: blocks.length, tex: match[1] ?? match[2] });
+        blocks.push({ type: 'equation', text: match[0] });
+        offset = match.index + match[0].length;
+      }
+      rest = rest.slice(offset);
+    }
     for (const image of images) {
       const offset = rest.indexOf(image.raw);
       if (offset < 0) continue;
@@ -117,6 +164,13 @@ export async function render({ text, file, root, dark = false, imageFile = false
     }
     markdown(rest);
   }
+  if (math.length) {
+    const rendered = await equations(math.map(m => m.tex), root, dark).catch(() => []);
+    math.forEach(({ index }, i) => {
+      if (rendered[i]?.type === 'image') blocks[index] = rendered[i];
+      else blocks[index].type = 'markdown';
+    });
+  }
   // Cleanup is best effort: a maintenance failure must not hide the document.
   try { await cleanupCache(cache); } catch (error) { console.error('Cache cleanup:', error.message); }
   return blocks;
@@ -124,7 +178,9 @@ export async function render({ text, file, root, dark = false, imageFile = false
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const request = JSON.parse(await readFile(process.argv[2], 'utf8'));
-    console.log(JSON.stringify(request.listImages ? remoteImagePaths(request) : await render(request)));
+    const result = request.mathOnly ? await equations(request.mathOnly, request.root, request.dark)
+      : request.listImages ? imagePlan(request) : await render(request);
+    console.log(JSON.stringify(result));
   }
   catch (error) { console.error(error.message); process.exitCode = 1; }
 }

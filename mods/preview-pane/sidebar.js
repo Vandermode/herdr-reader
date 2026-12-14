@@ -1,5 +1,74 @@
-// Inspect only the focused Codex screen. No shell, clipboard or server polling.
+// Inspect only the focused Codex screen. No clipboard or server polling.
 import { terminalRows,focused,run,window,panes,props,setShared } from "herdr";
+import { appHome, exec, settings } from "herdr";
+import { mkdir, writeFile, unlink } from "fs/promises";
+
+// Read only on an explicit click and before opening the dock reflows the grid.
+// Rejoin soft wraps. Respect reverse selections and two-column CJK graphemes.
+export function selectedMath(f,p) {
+  const total=terminalRows(f.terminal,0,0)?.total || 0;
+  if (!total) return [];
+  const end=Math.max(0,total-(p.scroll?.from_bottom||0));
+  let first={row:Math.max(0,end-Math.min(p.scroll?.len||128,128)),col:0};
+  let last={row:end-1,col:Infinity};
+  if(f.selection) {
+    first=f.selection.start; last=f.selection.end;
+    if(first.row>last.row || (first.row===last.row && first.col>last.col)) [first,last]=[last,first];
+  }
+  const rows=terminalRows(f.terminal,first.row,Math.min(128,last.row-first.row+1))?.rows || [];
+  let text="";
+  for(const [i,row] of rows.entries()){
+    let col=0,line="";
+    for(const c of row.cells) {
+      const width=c.wide?2:1;
+      if((i>0 || col+width>first.col) && (first.row+i<last.row || col<=last.col)) line+=c.text || " ";
+      col+=width;
+    }
+    text+=row.wrapped?line:line.trimEnd()+"\n";
+  }
+  // Ignore shell dollars and escaped delimiters. Do not send terminal prose to the renderer.
+  const pattern=/(?<!\\)(?:\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)|\$\$([\s\S]*?)\$\$|\$(?![\s$])([^$\n]+?)(?<![\s\\])\$(?!\d))/g;
+  const found=[];
+  for(const match of text.matchAll(pattern)) {
+    const tex=match.slice(1).find(v=>v!==undefined).trim();
+    if(tex && tex.length<=4096) found.push(tex);
+    if(found.length===32) break;
+  }
+  return found;
+}
+
+export function previewMath(view,cx) {
+  const f=focused(), p=panes().find(p=>p.pane===f?.pane);
+  if(view.mathBusy || !f?.terminal || !p || p.pane!==props()?.pane || p.terminal!==f.terminal) return;
+  const mathOnly=selectedMath(f,p);
+  const notice=msg=>{
+    view.mathNotice=msg; cx.notify();
+    cx.timer.after(2600,cx=>{view.mathNotice="";cx.notify();});
+  };
+  if(!mathOnly.length){notice("No LaTeX in view");return;}
+  view.mathBusy=true; view.mathNotice=""; cx.notify();
+  cx.spawn(async cx=>{
+    const name="/data/md-viewer/request-math-"+Date.now()+"-"+String(Math.random()).slice(2)+".json";
+    const original=appHome();
+    try {
+      let root=original;
+      if(/^[a-z]:[\\/]/i.test(root)){
+        const path=await exec("wslpath",["-u",root.replaceAll("\\","/")]);
+        if(path.code!==0 || !path.stdout.startsWith("/")) throw Error();
+        root=path.stdout.trim();
+      }
+      await mkdir(original+"/data/md-viewer",{recursive:true});
+      await writeFile(original+name,JSON.stringify({root,mathOnly,dark:settings().dark}));
+      const result=await exec("node",[root+"/mods/reader/renderer/render.mjs",root+name],{timeout:45000});
+      if(result.code!==0) throw Error();
+      if(focused()?.terminal!==f.terminal || focused()?.tab!==f.tab || !window()?.active) return;
+      // Shared state gets only generated asset references, never raw terminal content.
+      setShared("file-preview.current",{math:JSON.parse(result.stdout),tab:f.tab,id:Date.now()});
+      run("layout.show",{id:"document-preview"});
+    } catch {notice("Math preview failed");}
+    finally {try{await unlink(original+name);}catch{} view.mathBusy=false; cx.notify();}
+  });
+}
 function lines(id,start,n) {
   return (terminalRows(id,start,n)?.rows||[]).map(r=>{
     const s=r.cells.map(c=>c.text||" ").join("");

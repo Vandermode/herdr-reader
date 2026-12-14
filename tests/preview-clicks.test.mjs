@@ -66,6 +66,17 @@ function fixture() {
   };
 }
 
+test("math reads only selected or visible rows and rejoins wrapped equations",()=>{
+  const host={};
+  vm.runInNewContext(read("preview-pane/sidebar.js"),host);
+  const lines=['\\[old\\]', '\\[', 'W=\\mathcal F^{-1}', '\\left[U/G\\right]', '\\]', '其他 \\(x^2\\) and $y$', '$$z$$'];
+  const rows=lines.map((s,i)=>({wrapped:i===2,cells:[...s].map(text=>({text,wide:text==='其'||text==='他'}))}));
+  host.terminalRows=(_,from,n)=>({total:rows.length,rows:rows.slice(from,from+n)});
+  const pane={scroll:{len:5,from_bottom:1}};
+  assert.deepEqual([...host.selectedMath({},pane)],['W=\\mathcal F^{-1}\\left[U/G\\right]','x^2','y']);
+  assert.deepEqual([...host.selectedMath({selection:{start:{row:5,col:11},end:{row:5,col:5}}},pane)],['x^2']);
+  assert.deepEqual([...host.selectedMath({}, {scroll:{len:1,from_bottom:0}})],['z']);
+});
 test("plain clicks and subsequent polls leave Codex in control",()=>{
   const f=fixture();
   for(const file of ["native.png","crop.jpg","results.pdf","README.md","native.png"]){

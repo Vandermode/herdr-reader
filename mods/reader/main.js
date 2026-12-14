@@ -16,6 +16,7 @@ export default class Reader extends View {
   init(_props, cx) {
     const options = _props?.embedded ? _props : (props() || _props || {});
     this.embedded = Boolean(options.embedded);
+    this.forceMedia = !!options.refresh;
     this.media = null;
     this.mediaKey = "";
     this.mediaGeneration = 0;
@@ -177,6 +178,9 @@ export default class Reader extends View {
     this.mediaBusy = true;
     const machine = this.machine;
     const request = { text: this.text, file: this.file, root: appHome(), dark: settings().dark, imageFile: Boolean(this.isImage) };
+    request.machine = machine;
+    request.refresh = this.forceMedia;
+    this.forceMedia = false;
     cx.spawn(async (cx) => {
       const requestName = "/data/md-viewer/request-" + this.requestId + "-" + generation + ".json";
       const requestFile = request.root + requestName;
@@ -190,15 +194,33 @@ export default class Reader extends View {
           const plan = await exec("node", rendererArgs);
           if (plan.code !== 0) throw new Error(plan.stderr || "Could not resolve remote images");
           request.remoteImages = {};
-          for (const path of JSON.parse(plan.stdout)) {
+          for (const item of JSON.parse(plan.stdout)) {
+            const path = typeof item === "string" ? item : item.file;
+            const known = item.version || "";
             if (generation !== this.mediaGeneration) break;
             try {
               // exec returns UTF-8, so transfer binary bytes as base64. Stay below
               // its 8 MiB output limit and pass paths as arguments, never shell code.
-              const script = 'test -f "$1" || { echo "Remote image is not a regular file" >&2; exit 1; }; size=$(wc -c < "$1") || exit 1; [ "$size" -le 5242880 ] || { echo "Remote image exceeds the 5 MiB preview limit" >&2; exit 1; }; head -c 5242881 < "$1" | base64';
-              const result = await exec("sh", ["-c", script, "reader-image", path], { on: machine });
+              // GNU stat exposes subsecond mtime and ctime. Other hosts can
+              // still serve images without claiming a cache hit.
+              const script = `set -e
+                test -f "$2" || { echo "Remote image is not a regular file" >&2; exit 1; }
+                exec 3< "$2"
+                size=$(wc -c < "$2")
+                [ "$size" -le 5242880 ] || { echo "Remote image exceeds the 5 MiB preview limit" >&2; exit 1; }
+                stamp() { LC_ALL=C TZ=UTC0 stat -Lc '%s:%d:%i:%y:%z' -- "$1" 2>/dev/null || :; }
+                v=$(stamp "$2")
+                if [ -n "$v" ] && [ "$v" = "$1" ]; then echo unchanged; exit 0; fi
+                printf '#%s\\n' "$v"
+                head -c 5242881 <&3 | base64
+                [ "$v" = "$(stamp "$2")" ] || { echo "Image changed during transfer" >&2; exit 1; }`;
+              const result = await exec("sh", ["-c", script, "reader-image", known || "-", path], { on: machine });
               if (result.code !== 0) throw new Error(result.stderr || "Could not read remote image");
-              request.remoteImages[path] = { base64: result.stdout };
+              const data = result.stdout;
+              const split = data.startsWith("#") ? data.indexOf("\n") : -1;
+              request.remoteImages[path] = known && data.trim() === "unchanged"
+                ? { unchanged: true, version: known }
+                : { base64: data.slice(split + 1), version: split > 0 ? data.slice(1, split) : "" };
             } catch (e) {
               request.remoteImages[path] = { error: String(e?.message || e).slice(0, 300) };
             }
@@ -239,7 +261,7 @@ export default class Reader extends View {
       .when(!this.embedded, el => el.child(h_flex().px(16).py(10).gap(6).items_center().text_size(12)
         .child(Input.new(this.input).flex_1().min_w(0).h(32).px(10).rounded(6).bg(t.background).border_1().border_color(t.border))
         .child(button("open", "Open", (_e, cx) => this.open(this.input.value(), cx), true))
-        .when(Boolean(this.file), el => el.child(button("reload", "↻", (_e, cx) => { this.mediaKey = ""; this.reload(cx); cx.notify(); })))))
+        .when(Boolean(this.file), el => el.child(button("reload", "↻", (_e, cx) => { this.forceMedia = true; this.mediaKey = ""; this.reload(cx); cx.notify(); })))))
       .when(this.text !== null, el => el.child(h_flex().px(12).py(10).gap(6).items_center().text_size(12)
         .when(!this.isImage && !this.machine, el => el
           .child(button("preview", "Read", (_e, cx) => { this.mode = "preview"; cx.notify(); }, this.mode === "preview"))

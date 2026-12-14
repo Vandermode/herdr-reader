@@ -27,6 +27,36 @@ on request, without copying adjacent assets. Remote PDF previews use python3,
 pdfinfo and pdftoppm on the server to transfer only the requested page.
 Both backends need Node 22.16+ and hc in ~/.local/bin.
 
+### Remote reuse
+
+Reopening a PDF page checks the readable source's size, device, inode,
+modification and change times on the host. An unchanged page skips Poppler
+and the image transfer. Standalone and Markdown images use a similar check
+on GNU stat hosts. Other hosts can still transfer images normally. **Reload**
+requests a fresh preview. Zooming an open page stays local. A failed remote
+check never authorizes an offline preview. Text and Markdown source files
+continue to use Herdr's normal reads.
+
+Reader keeps hash-verified page images for up to seven days (192 MiB) and
+remote image previews for one day (192 MiB). **Open locally** checks the
+remote version and can reuse a private original under the sibling
+originals directory for seven days (256 MiB). Each launch still gets a
+separate editable copy. Cache cleanup never deletes those working copies.
+
+### Equations
+
+Click **∑ Math** in the focused Codex pane header to typeset LaTeX from
+selected terminal rows or the current view (up to 128 rows and 32 equations).
+Delimiters include \[...\], \(...\), $$...$$ and $...$. Click again after
+scrolling. Reader opens the results in the right dock, leaving the terminal
+unchanged. Markdown also typesets display equations on their own lines and
+math, tex or latex fences. Unsupported Markdown formulas retain their source.
+
+Only extracted formulas enter the local typesetter. The temporary request
+is removed after rendering. KaTeX and a headless browser render offline
+with bundled fonts. The dock receives references to local images in
+data/md-viewer/media, which share the one-day media cleanup policy.
+
 On Windows, select Ubuntu WSL as the local Herdr backend. Install Reader
 and its renderer dependencies in the Windows Herdr configuration directory
 using WSL Node. Copy both mods/file-preview and mods/preview-pane there

@@ -46,20 +46,20 @@ class Document extends View {
     else if(this.file) this.load(cx,this.page);
   }
 
-  read(cx) {
+  read(cx,refresh=false) {
     this.reader?.release();
-    this.reader=cx.new(Reader,{file:this.file,on:this.on,embedded:true});
+    this.reader=cx.new(Reader,{file:this.file,on:this.on,embedded:true,refresh});
     cx.notify();
   }
 
-  load(cx,page) {
+  load(cx,page,refresh=false) {
     if(this.busy) return;
     this.busy=true; this.error=""; cx.notify();
     cx.spawn(async cx=>{
       try {
         if(this.pdf) {
           const result=await exec("node",[await helper("page.mjs"),
-            this.on || "",this.file,String(page)],{timeout:60000});
+            this.on || "",this.file,String(page),refresh?"refresh":"preview"],{timeout:60000});
           if(result.code!==0) throw Error(result.stderr.trim() || "PDF preview failed");
           this.media=JSON.parse(result.stdout);
           this.count=this.media.count;
@@ -75,7 +75,10 @@ class Document extends View {
             font_family:settings().font_family,font_size:13,soft_wrap:!this.rows && !this.html});
         }
         this.page=page;
-      } catch(e) { this.error=String(e.message || e).slice(0,360); }
+      } catch(e) {
+        if(this.pdf) this.media=null;
+        this.error=String(e.message || e).slice(0,360);
+      }
       finally { this.busy=false; cx.notify(); }
     });
   }
@@ -121,7 +124,7 @@ class Document extends View {
     const width=m && this.fit ? Math.min(avail,Math.max(110,this.height-164)*m.width/m.height) : avail*this.zoom;
     const scale=(cx,factor)=>{this.zoom=factor===1?1:Math.max(.05,Math.min(4,width/avail*factor));this.fit=false;cx.notify();};
     const close=()=>{if(props()?.docked){setShared("file-preview.current",null);run("layout.hide",{id:"document-preview"});}else run("pane.close");};
-    const reload=cx=>{this.openError=""; if(this.reader)this.read(cx);else this.load(cx,this.page);};
+    const reload=cx=>{this.openError=""; if(this.reader)this.read(cx,true);else this.load(cx,this.page,true);};
     const label=this.opening?"Opening…":"Open locally";
     const source=this.on?this.on:"This computer";
     return v_flex().size_full().min_h(0).min_w(0).bg(t.surface).text_color(t.foreground).text_size(12.5)
@@ -164,19 +167,43 @@ class Document extends View {
   }
 }
 
+class MathPreview extends View {
+  init(p) { this.items=p.math; this.width=580; }
+  render(){
+    const t=theme();
+    return v_flex().size_full().min_w(0).min_h(0).bg(t.surface).text_color(t.foreground)
+      .on_size_change((s,cx)=>{if(this.raw!==s.width){this.raw=s.width;this.width=s.width/(settings().zoom||1);cx.notify();}})
+      .child(h_flex().h(52).px(16).gap(9).flex_none().items_center().border_b(1).border_color(t.border)
+        .child(div().font_semibold().text_size(14).child("Equations"))
+        .child(div().flex_1().text_color(t.muted).text_size(12).child(String(this.items.length)))
+        .child(div().id("math-close").p(6).cursor_pointer().tooltip("Close preview")
+          .on_click(()=>{setShared("file-preview.current",null);run("layout.hide",{id:"document-preview"});})
+          .child(svg("mods/file-preview/close.svg").size(16))))
+      .child(v_flex().id("equations").flex_1().min_h(0).overflow_scroll().px(14).py(6).gap(8)
+        .children(this.items.map((b,i)=>{
+          const w=Math.min(b.width/2,Math.max(100,this.width-50));
+          const valid=b.type==="image" && /^data\/md-viewer\/media\/[a-f0-9]{64}\.png$/.test(b.path);
+          return v_flex().flex_none().py(12).gap(5).border_b(1).border_color(t.border)
+            .child(div().text_size(11).text_color(t.muted).child("("+String(i+1)+")"))
+            .child(valid ? image(b.path).w(w).h(w*b.height/b.width) :
+              div().text_size(12).text_color(t.muted).child("Could not render this equation."));
+        })));
+  }
+}
+
 export default class Preview extends View {
   render(cx) {
     const opts=props()||{};
     const p=opts.docked ? shared("file-preview.current") : opts;
     const current=focused()?.tab;
-    const valid=p?.file && (!opts.docked || !p.tab || !current || current===p.tab);
+    const valid=(p?.file || Array.isArray(p?.math)) && (!opts.docked || !p.tab || !current || current===p.tab);
     const key=valid ? (p.id||p.file) : null;
     if(key!==this.key && (valid || opts.docked)){
       this.key=key;
       cx.timer.after(10,cx=>{
         if(this.key!==key)return;
         this.doc?.release(); this.doc=null;
-        if(valid) this.doc=cx.new(Document,p);
+        if(valid) this.doc=cx.new(Array.isArray(p.math)?MathPreview:Document,p);
         else if(opts.docked)run("layout.hide",{id:"document-preview"});
         cx.notify();
       });
