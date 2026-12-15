@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Textarea, TextareaState, Editor, EditorState } from "gpui-base";
 import { appHome, exec, props, run, theme, checking, focused, machines, openOverlay, closeOverlay, notify, pickFolder, setShared, shared, nextCommand } from "herdr";
-import { inspect, routes, readLog } from "./jobs.js";
+import { inspect, routes, readLog, machineState, counts, jobsTitle } from "./jobs.js";
 
 async function helper(name,args,timeout=15000){
   let home=appHome();
@@ -37,7 +37,9 @@ export default class Tools extends View {
   init(_p,cx){
     const p=props()||{};
     this.bar=!!p.sidebar;
-    this.tool=this.bar?(localStorage.getItem("section")||""):p.tool||"transfer";
+    const saved=localStorage.getItem("section");
+    this.discover=this.bar && saved==null;
+    this.tool=this.bar?(saved||""):p.tool||"transfer";
     this.jobs=[]; this.previous=new Map(); this.downloads=[]; this.items=[];
     this.on=p.on||machines().find(m=>m.name && focused()?.terminal?.startsWith(m.name+"/"))?.name
       ||machines().find(m=>m.name && m.layout==="ready")?.name||"";
@@ -50,14 +52,17 @@ export default class Tools extends View {
         for(;;){
           const action=await nextCommand();
           if(action==="dictate")dialog("voice");
-          if(action==="jobs" && this.tool!=="jobs")this.switch(cx,"jobs");
+          if(action==="jobs"){
+            if(this.tool!=="jobs")this.switch(cx,"jobs");
+            else this.queue(cx);
+          }
         }
       });
-      if(this.tool)run("layout.resize",{id:"workspace-tools",px:202});
+      if(this.tool)this.sizeBar();
       this.queue(cx);
       this.transfers(cx);
-      cx.timer.every(60000,cx=>this.queue(cx));
       cx.timer.every(2500,cx=>{
+        this.checkQueue(cx);
         if(this.downloads.some(active) || this.tool==="transfer" || this.last!==shared("workspace-tools.changed")){
           this.last=shared("workspace-tools.changed");this.transfers(cx);
         }
@@ -68,9 +73,11 @@ export default class Tools extends View {
       this.refreshLog(cx);
       cx.timer.every(7000,cx=>{if(!this.paused)this.refreshLog(cx);});
     }else{
-      this.transfers(cx);
+      if(this.tool==="jobs")this.queue(cx);
+      if(this.tool==="transfer")this.transfers(cx);
       cx.timer.every(2000,cx=>{
         if(this.recording)this.signal(cx,"live");
+        if(this.tool==="jobs")this.checkQueue(cx);
         if(this.tool==="transfer" && this.downloads.some(active))this.transfers(cx);
       });
     }
@@ -85,14 +92,43 @@ export default class Tools extends View {
     });
   }
 
+  sizeBar(){
+    // Leave space for three complete rows at the standard text size.
+    const px=this.tool==="jobs"?226:this.tool?202:38;
+    run("layout.resize",{id:"workspace-tools",px});
+  }
+
+  checkQueue(cx){
+    // The first render often precedes the gateway layout handshake.
+    if(this.topology!==machineState() || Date.now()-this.checkedAt>=60000)this.queue(cx);
+  }
+
   queue(cx){
     if(this.polling)return;
+    this.topology=machineState();
     this.polling=true;
-    this.task(cx,async()=>{
+    this.queueError="";
+    cx.notify();
+    cx.spawn(async cx=>{
       try{
-        const results=await Promise.all((await routes()).map(r=>inspect(r,this.previous)));
-        this.jobs=results.filter(r=>r.error!=="No Slurm");
-      }finally{this.polling=false;}
+        const targets=await routes();
+        if(!this.jobs.length)this.jobs=targets.filter(r=>r.host);
+        if(this.discover && targets.some(r=>r.host)){
+          this.discover=false;
+          this.tool="jobs";
+          this.sizeBar();
+        }
+        cx.notify();
+        const results=await Promise.all(targets.map(r=>inspect(r,this.previous,this.bar)));
+        this.jobs=results.filter(r=>r.host || r.error!=="No Slurm");
+      }catch(e){
+        this.jobs=[];
+        this.queueError=String(e.message||e).slice(0,160);
+      }finally{
+        this.checkedAt=Date.now();
+        this.polling=false;
+        cx.notify();
+      }
     });
   }
 
@@ -180,25 +216,26 @@ export default class Tools extends View {
 
   switch(cx,tool){
     if(this.session)return;
+    this.discover=false;
     this.error="";
     this.tool=this.bar && this.tool===tool?"":tool;
     if(this.bar){
       localStorage.setItem("section",this.tool);
-      run("layout.resize",{id:"workspace-tools",px:this.tool?202:38});
+      this.sizeBar();
     }
     if(this.tool==="transfer")this.transfers(cx);
-    if(this.tool==="jobs"){
-      if(this.bar)this.queue(cx);
-      else this.task(cx,async()=>{this.jobs=await Promise.all((await routes()).map(r=>inspect(r,new Map())));});
-    }
+    if(this.tool==="jobs")this.queue(cx);
     cx.notify();
   }
 
   header(){
-    const n=this.jobs.reduce((sum,r)=>sum+(r.jobs?.length||0),0);
+    const {total,running,pending}=counts(this.jobs);
+    const label=jobsTitle(this.jobs);
+    const issue=this.queueError || this.jobs.find(r=>r.error)?.error;
+    const tip=issue || label+" · "+running+" running · "+pending+" pending";
     const count=this.downloads.filter(active).length;
     return h_flex().h(36).gap(2).items_center().flex_none()
-      .child(button("jobs","Jobs"+(n?" "+n:""),cx=>this.switch(cx,"jobs"),this.tool==="jobs"))
+      .child(button("jobs",label+(total?" "+total:issue?" !":""),cx=>this.switch(cx,"jobs"),this.tool==="jobs",tip))
       .child(button("transfers","Transfers"+(count?" "+count:""),cx=>this.switch(cx,"transfer"),this.tool==="transfer"))
       .child(button("voice","Dictate",cx=>this.bar?dialog("voice"):this.switch(cx,"voice"),this.tool==="voice"))
       .child(div().flex_1())
@@ -210,18 +247,36 @@ export default class Tools extends View {
   }
 
   scheduler(t){
-    return v_flex().id("queue").flex_1().min_h(0).overflow_y_scroll().gap(5)
-      .child(h_flex().items_center().child(button("refresh","Refresh",cx=>this.queue(cx)))
-        .child(div().text_color(t.muted).child(this.polling?"Checking...":this.bar?"Updates every minute":"Slurm")))
-      .when(!this.jobs.length,e=>e.child("No connected Slurm hosts"))
-      .children(this.jobs.map((r,i)=>v_flex().gap(3).flex_none()
-        .child(div().text_color(t.muted).truncate().child(r.name+" · "+(r.error || r.jobs?.length+" jobs")))
-        .children([...(r.jobs||[]),...(r.recent||[])].map(j=>v_flex().id("job-"+i+"-"+j.id).py(4).px(6).rounded(5)
-          .cursor_pointer().hover(s=>s.bg(t.hover)).tooltip(j.partition+" · Open stdout")
-          .on_click(()=>dialog("log",{id:j.id,route:r.name}))
-          .child(div().truncate().child(j.id+" · "+j.name))
-          .child(div().text_color(j.state==="RUNNING"?t.working:t.muted).truncate()
-            .child(j.result||j.state+" · "+(j.state==="PENDING"?j.reason:j.elapsed)))))));
+    const {total,running,pending,other}=counts(this.jobs);
+    const summary=total?running+" running  ·  "+pending+" pending"+(other?"  ·  "+other+" other":""):
+      this.polling?"Checking queue…":this.queueError || this.jobs.some(r=>r.error)?"Queue unavailable":
+      this.jobs.some(r=>r.jobs)?"No active jobs":"Slurm";
+    return v_flex().flex_1().min_h(0).gap(4)
+      .child(h_flex().flex_none().items_center().border_b(1).border_color(t.border).pb(4)
+        .child(div().flex_1().pl(7).truncate().text_color(t.muted).child(summary))
+        .when(this.bar,e=>e.child(button("expand","Expand",()=>run("mod.open",{name:"workspace-tools"}),false,"Show the full queue")))
+        .child(button("refresh",this.polling?"Checking…":"Refresh",cx=>this.queue(cx),false,"Checks every minute and on reconnect")))
+      .child(v_flex().id("queue").flex_1().min_h(0).overflow_y_scrollbar().gap(6)
+        .when(!!this.queueError,e=>e.child(div().px(7).text_color(t.blocked).child(this.queueError)))
+        .when(!this.jobs.length && !this.polling && !this.queueError,e=>e.child(div().px(7).text_color(t.muted)
+          .child("No Slurm hosts found. Check your connection or configure a gateway in data/workspace-tools/routes.json.")))
+        .children(this.jobs.map((r,i)=>v_flex().gap(2).flex_none()
+          .when(!!r.error || this.jobs.length>1 || jobsTitle(this.jobs)==="Jobs",b=>b.child(div().px(7)
+            .text_color(r.error?t.blocked:t.muted).child(r.name+" · "+(r.error || (r.jobs?.length||0)+" jobs"))))
+          .children([...(r.jobs||[]),...(r.recent||[])].map(j=>this.jobRow(r,i,j,t))))));
+  }
+
+  jobRow(r,i,j,t){
+    const active=!j.result && j.state==="RUNNING";
+    const details=j.result || j.state+" · "+(j.state==="PENDING"?j.reason:j.elapsed);
+    return v_flex().id("job-"+i+"-"+j.id).py(5).px(7).gap(2).rounded(5).flex_none()
+      .cursor_pointer().hover(s=>s.bg(t.hover)).tooltip(r.name+" · "+j.partition+" · "+j.name+" · Open stdout")
+      .on_click(()=>dialog("log",{id:j.id,route:r.name}))
+      .child(h_flex().gap(6).items_center()
+        .child(div().size(6).rounded(3).flex_none().bg(active?t.done:j.result?t.dim:t.working))
+        .child(div().flex_1().min_w(0).truncate().font_medium().child(j.name))
+        .child(div().flex_none().text_color(t.muted).child("#"+j.id)))
+      .child(div().pl(12).text_size(11).text_color(t.muted).truncate().child(details+" · "+j.partition));
   }
 
   downloadsView(t){

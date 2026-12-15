@@ -13,20 +13,46 @@ const log = [
   'tail -c 262144 -- "$path"'
 ].join("\n");
 
+export function machineState(){
+  return JSON.stringify(machines().map(m=>[m.name,m.layout]));
+}
+
+export function counts(groups){
+  const rows=groups.flatMap(r=>r.jobs||[]);
+  const running=rows.filter(j=>j.state==="RUNNING").length;
+  const pending=rows.filter(j=>j.state==="PENDING").length;
+  const other=rows.length-running-pending;
+  return {total:rows.length,running,pending,other};
+}
+
+export function jobsTitle(groups){
+  const configured=groups.filter(r=>r.host);
+  const only=configured.length===1 && !groups.some(r=>!r.host && r.jobs?.length);
+  return only && configured[0].name.length<=12 ? configured[0].name+" Jobs" : "Jobs";
+}
+
 // Only local configuration can define a jump. Keep private keys on the gateway.
 export async function routes(){
-  const active=machines().filter(m=>m.layout==="ready");
+  const known=machines(), active=known.filter(m=>m.layout==="ready");
   const direct=active.map(m=>({name:m.name||"Local",on:m.name}));
   let data;
   try {data=await readFile(appHome()+"/data/workspace-tools/routes.json","utf8");}
-  catch{return direct;}
-  const configured=JSON.parse(data);
-  for(const r of configured){
-    if(!/^[\w.-]{1,60}$/.test(r.name) || !/^[\w][\w.-]*(?:@[\w][\w.-]*)?$/.test(r.host) ||
-       (r.key && !/^\/[\w./-]+$/.test(r.key)) || !r.on)throw Error("Invalid scheduler route");
-    direct.push({...r,offline:!active.some(m=>m.name===r.on)});
+  catch(e){
+    if(/ENOENT|no such file|not found|cannot find|os error [23]\b/i.test(String(e)))return direct;
+    throw Error("Cannot read data/workspace-tools/routes.json");
   }
-  return direct;
+  let configured;
+  try{configured=JSON.parse(data.replace(/^\uFEFF/,""));}catch{}
+  if(!Array.isArray(configured))throw Error("Invalid data/workspace-tools/routes.json");
+  const extra=[];
+  for(const r of configured){
+    if(!r || typeof r.name!=="string" || typeof r.host!=="string" || !/^[\w.-]{1,60}$/.test(r.name) ||
+       !/^[\w][\w.-]*(?:@[\w][\w.-]*)?$/.test(r.host) || (r.key && (typeof r.key!=="string" || !/^\/[\w./-]+$/.test(r.key))) ||
+       !r.on || typeof r.on!=="string")throw Error("Invalid scheduler route");
+    const gateway=known.find(m=>m.name===r.on);
+    extra.push({...r,offline:gateway?.layout!=="ready",connecting:gateway?.layout==="loading"});
+  }
+  return [...extra,...direct];
 }
 
 const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
@@ -59,8 +85,8 @@ export async function readLog(name,id){
   return query(route,log,id);
 }
 
-export async function inspect(route,previous){
-  if(route.offline)return {...route,error:"Sign in to "+route.on};
+export async function inspect(route,previous,announce=true){
+  if(route.offline)return {...route,error:route.connecting?"Connecting to "+route.on:route.on+" is offline"};
   let jobs;
   try{jobs=parseJobs(await query(route,queue));}
   catch(e){return {...route,error:e.message};}
@@ -84,10 +110,10 @@ export async function inspect(route,previous){
   const recent=[...ended.map(j=>({...j,result:records.get(j.id)||"Left queue · status unavailable"})),
     ...(previous.get("ended"+key)||[])].filter(j=>!jobs.some(row=>row.id===j.id)).slice(0,8);
   previous.set("ended"+key,recent);
-  for(const j of changes.slice(0,4)){
+  if(announce)for(const j of changes.slice(0,4)){
     const result=started.includes(j)?"Running":records.get(j.id)||"Left queue · status unavailable";
-    notify({title:route.name+" · Job "+j.id,body:j.name+" · "+result,action:{name:"workspace-tools.jobs"}});
+    notify({title:route.name+" · Job "+j.id,body:j.name+" · "+result,action:{name:"mod.open",args:{name:"workspace-tools"}}});
   }
-  if(changes.length>4)notify({title:route.name,body:String(changes.length-4)+" more job changes"});
+  if(announce && changes.length>4)notify({title:route.name,body:String(changes.length-4)+" more job changes"});
   return {...route,jobs,recent};
 }

@@ -82,15 +82,107 @@ test("PDF prefetch works around the visible range only and discards stale genera
   assert.equal(pages.pages.has(661),false);
 });
 
+function scheduler({exec,notify=()=>{},machines,readFile=async()=>"[]"}){
+  return new Function("exec","notify","machines","appHome","readFile",script("workspace-tools/jobs.js")+
+    ";return {routes,inspect,readLog,machineState,counts,jobsTitle}")(exec,notify,machines,()=>"/app",readFile);
+}
+
+test("Slurm remains searchable when the sidebar is hidden and Downloads opens its own tool",()=>{
+  const manifest=name=>JSON.parse(readFileSync(join(root,name,"mod.json"),"utf8"));
+  const tools=manifest("workspace-tools"),files=manifest("file-preview");
+  const jobs=tools.palette.find(p=>p.title==="Slurm Jobs");
+  assert.match(jobs.words,/\borix\b/i);
+  assert.equal(jobs.command,"mod.open");
+  assert.equal(jobs.args.name,"workspace-tools");
+  assert.equal(tools.overlay.props.tool,"jobs");
+  const download=files.palette.find(p=>p.title==="Download from a machine");
+  assert.equal(download.command,"mod.open");
+  assert.equal(download.args.name,"file-preview");
+  assert.deepEqual(files.overlay.layout.content,{mod:"workspace-tools",props:{tool:"transfer"}});
+});
+
+test("optional scheduler config distinguishes missing, malformed and unreadable files",async()=>{
+  let data;
+  const {routes}=scheduler({
+    machines:()=>[{name:"lab",layout:"ready"}],
+    readFile:async(file,encoding)=>{
+      assert.equal(file,"/app/data/workspace-tools/routes.json");
+      assert.equal(encoding,"utf8");
+      if(data instanceof Error)throw data;
+      return data;
+    }
+  });
+  for(const reason of ["ENOENT","No such file or directory (os error 2)","os error 3"]){
+    data=Error(reason);
+    assert.deepEqual(await routes(),[{name:"lab",on:"lab"}]);
+  }
+  data=Error("permission denied");
+  await assert.rejects(routes(),/Cannot read/);
+  for(data of ["[", "{}", '[{"name":42,"host":"lab","on":"gateway"}]', '[{"name":"Compute","host":"-o","on":"lab"}]']){
+    await assert.rejects(routes(),/Invalid/);
+  }
+});
+
+test("a configured cluster opens on first use, retries on connect and respects a manual collapse",async()=>{
+  let layout="loading", reads=0, config='\uFEFF[{"on":"lab","host":"login.test","name":"ORIX"}]';
+  const api=scheduler({
+    machines:()=>[{name:"lab",layout}],readFile:async()=>config,
+    exec:async(cmd)=>{
+      if(cmd==="sh")return {code:127,stderr:""};
+      reads++;
+      return {code:0,stdout:""};
+    }
+  });
+  const sizes=[],saved={};
+  const Tools=new Function("View","run","localStorage","routes","inspect","machineState",
+    script("workspace-tools/main.js").replace("default class Tools","class Tools")+";return Tools")(
+    class {},(_,a)=>sizes.push(a.px),{setItem:(k,v)=>{saved[k]=v;}},api.routes,api.inspect,api.machineState);
+  const view=Object.assign(new Tools(),{jobs:[],previous:new Map(),tool:"",discover:true,bar:true});
+  const cx={notify(){},spawn:f=>{cx.pending=f(cx);}};
+  view.queue(cx);await cx.pending;
+  assert.equal(view.tool,"jobs");
+  assert.equal(api.jobsTitle(view.jobs),"ORIX Jobs");
+  assert.match(view.jobs[0].error,/Connecting/);
+  assert.equal(reads,0);
+  layout="ready";
+  view.checkQueue(cx);view.checkQueue(cx);await cx.pending;
+  assert.equal(reads,1);
+  assert.deepEqual(view.jobs[0].jobs,[]);
+  assert.equal(view.jobs.length,1);
+  view.switch(cx,"jobs");
+  assert.equal(saved.section,"");
+  layout="unavailable";
+  view.checkQueue(cx);await cx.pending;
+  assert.match(view.jobs[0].error,/offline/);
+  layout="ready";
+  view.checkQueue(cx);await cx.pending;
+  assert.equal(reads,2);
+  assert.deepEqual(sizes,[226,38]);
+  assert.equal(view.tool,"");
+  config="{";
+  view.queue(cx);await cx.pending;
+  assert.match(view.queueError,/Invalid/);
+  assert.equal(view.polling,false);
+});
+
+test("queue totals exclude recent jobs and do not mislabel multiple Slurm hosts",()=>{
+  const {counts,jobsTitle}=scheduler({});
+  const group={host:"login.test",name:"ORIX",jobs:[{state:"RUNNING"},{state:"PENDING"}],recent:[{id:"87"}]};
+  assert.equal(jobsTitle([group]),"ORIX Jobs");
+  const groups=[group,{name:"lab",jobs:[{state:"COMPLETING"}]}];
+  assert.equal(jobsTitle(groups),"Jobs");
+  assert.deepEqual(counts(groups),{total:3,running:1,pending:1,other:1});
+});
+
 test("Slurm state transitions skip failed probes, use accounting and only allow numeric log targets",async()=>{
   const calls=[], notices=[];
   let rows="18|model|PENDING|0:00|Priority|gpu\n19|test|RUNNING|1:00|node|cpu";
-  const {inspect,readLog}=new Function("exec","notify","machines",script("workspace-tools/jobs.js")+";return {inspect,readLog}")(
-    (cmd,args,opts)=>{
+  const {inspect,readLog}=scheduler({
+    exec:(cmd,args,opts)=>{
       calls.push([cmd,args,opts]);
       return args.join(" ").includes("sacct")?{code:0,stdout:"19|COMPLETED|0:0|1:25\n"}:
         rows===null?{code:255,stderr:"offline"}:{code:0,stdout:rows};
-    },n=>notices.push(n),()=>[{name:"gateway",layout:"ready"}]);
+    },notify:n=>notices.push(n),machines:()=>[{name:"gateway",layout:"ready"}]});
   const route={name:"compute",host:"user@compute",on:"gateway",key:"/home/user/key"};
   const state=new Map();
   assert.equal((await inspect(route,state)).jobs[0].id,"19");
@@ -106,7 +198,14 @@ test("Slurm state transitions skip failed probes, use accounting and only allow 
   assert.match(notices[0].body,/COMPLETED.*0:0/);
   await inspect(route,state);
   assert.equal(notices.length,2);
-  await assert.rejects(readLog("gateway","8;id"));
+  assert.equal(notices[0].action.name,"mod.open");
+  const overlay=new Map();
+  rows="42|model|PENDING|0:00|Resources|gpu";
+  await inspect(route,overlay,false);
+  rows="42|model|RUNNING|0:01|node|gpu";
+  await inspect(route,overlay,false);
+  assert.equal(notices.length,2);
+  await assert.rejects(readLog("gateway","8;id"),/Select a running job/);
 });
 
 test("static HTML inlines local assets, ignores scripts, traversal, symlink escapes and web resources",unix,t=>{

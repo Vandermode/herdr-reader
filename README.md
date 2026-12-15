@@ -40,8 +40,13 @@ to Reader's single preview dock and the existing Herdr Core connection.
   It checks for changes, joins unique soft wraps, and tries a bounded search below the
   terminal folder for missing relative paths. The preview reads the first 1 MiB.
   Logs ending in .log, .out or .err follow the last 256 KiB until paused.
-- Expand **Jobs** below Agents to see your Slurm queue. It polls connected hosts
-  every minute and uses sacct for completion notices. Select a job to follow stdout
+- Find **Jobs** below Agents. With a single configured cluster such as ORIX,
+  the button reads **ORIX Jobs** and opens on first use. Click again to
+  collapse it. Herdr remembers your choice. **Expand** shows the full queue.
+  Even with the sidebar hidden, open **Search or run** (Ctrl/Cmd-Shift-P),
+  type `orix` or `slurm` and select **Slurm Jobs**.
+  The queue refreshes on connection changes, every minute and on **Refresh**.
+  It uses sacct for completion notices. Select a job to follow stdout
   when Slurm reports an accessible path. The last eight departures per host remain
   in the current session. Log contents stay out of notifications.
 - For a cluster behind a connected gateway, create a private

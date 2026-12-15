@@ -1,5 +1,15 @@
 {
   "place": "none",
+  "overlay": {
+    "kind": "dialog", "width": 640, "height": 500,
+    "layout": {
+      "type": "block",
+      "content": { "mod": "workspace-tools", "props": { "tool": "transfer" } }
+    }
+  },
+  "palette": [
+    {"title":"Download from a machine","command":"mod.open","args":{"name":"file-preview"},"words":"transfers download file folder cluster"}
+  ],
   "link_handlers": [
     {
       "kind": "file",
