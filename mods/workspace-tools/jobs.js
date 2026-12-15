@@ -1,5 +1,4 @@
-import { appHome, exec, machines, notify } from "herdr";
-import { readFile } from "fs/promises";
+import { appHome, exec, machines, notify, readTextFile } from "herdr";
 
 const queue = "command -v squeue >/dev/null || exit 127; squeue --me -h -o '%i|%j|%T|%M|%R|%P'";
 const jobId=/^\d+(?:_\d+)?$/;
@@ -36,11 +35,11 @@ export async function routes(){
   const known=machines(), active=known.filter(m=>m.layout==="ready");
   const direct=active.map(m=>({name:m.name||"Local",on:m.name}));
   let data;
-  try {data=await readFile(appHome()+"/data/workspace-tools/routes.json","utf8");}
-  catch(e){
-    if(/ENOENT|no such file|not found|cannot find|os error [23]\b/i.test(String(e)))return direct;
-    throw Error("Cannot read data/workspace-tools/routes.json");
-  }
+  // appHome belongs to the desktop, including Windows with a WSL Core
+  // and macOS profiles stored outside the user's home directory.
+  try {data=await readTextFile(appHome()+"/data/workspace-tools/routes.json");}
+  catch {throw Error("Cannot read data/workspace-tools/routes.json");}
+  if(data==null)return direct;
   let configured;
   try{configured=JSON.parse(data.replace(/^\uFEFF/,""));}catch{}
   if(!Array.isArray(configured))throw Error("Invalid data/workspace-tools/routes.json");

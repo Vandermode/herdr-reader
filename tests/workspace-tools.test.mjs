@@ -82,9 +82,9 @@ test("PDF prefetch works around the visible range only and discards stale genera
   assert.equal(pages.pages.has(661),false);
 });
 
-function scheduler({exec,notify=()=>{},machines,readFile=async()=>"[]"}){
-  return new Function("exec","notify","machines","appHome","readFile",script("workspace-tools/jobs.js")+
-    ";return {routes,inspect,readLog,machineState,counts,jobsTitle}")(exec,notify,machines,()=>"/app",readFile);
+function scheduler({exec,notify=()=>{},machines,readTextFile=async()=>"[]",home="/app"}){
+  return new Function("exec","notify","machines","appHome","readTextFile",script("workspace-tools/jobs.js")+
+    ";return {routes,inspect,readLog,machineState,counts,jobsTitle}")(exec,notify,machines,()=>home,readTextFile);
 }
 
 test("Slurm remains searchable when the sidebar is hidden and Downloads opens its own tool",()=>{
@@ -105,17 +105,14 @@ test("optional scheduler config distinguishes missing, malformed and unreadable 
   let data;
   const {routes}=scheduler({
     machines:()=>[{name:"lab",layout:"ready"}],
-    readFile:async(file,encoding)=>{
+    readTextFile:async(file)=>{
       assert.equal(file,"/app/data/workspace-tools/routes.json");
-      assert.equal(encoding,"utf8");
       if(data instanceof Error)throw data;
       return data;
     }
   });
-  for(const reason of ["ENOENT","No such file or directory (os error 2)","os error 3"]){
-    data=Error(reason);
-    assert.deepEqual(await routes(),[{name:"lab",on:"lab"}]);
-  }
+  data=null;
+  assert.deepEqual(await routes(),[{name:"lab",on:"lab"}]);
   data=Error("permission denied");
   await assert.rejects(routes(),/Cannot read/);
   for(data of ["[", "{}", '[{"name":42,"host":"lab","on":"gateway"}]', '[{"name":"Compute","host":"-o","on":"lab"}]']){
@@ -123,10 +120,21 @@ test("optional scheduler config distinguishes missing, malformed and unreadable 
   }
 });
 
+test("routes are read on the desktop for both a macOS custom profile and Windows with a WSL Core",async()=>{
+  for(const home of ["/private/var/tmp/Herdr Profile","C:\\Users\\example\\.config\\herdr-app"]){
+    const {routes}=scheduler({home,machines:()=>[],readTextFile:async(path,options)=>{
+      assert.equal(path,home+"/data/workspace-tools/routes.json");
+      assert.equal(options,undefined);
+      return '[{"name":"Cluster","on":"lab","host":"login.test"}]';
+    }});
+    assert.equal((await routes())[0].name,"Cluster");
+  }
+});
+
 test("a configured cluster opens on first use, retries on connect and respects a manual collapse",async()=>{
   let layout="loading", reads=0, config='\uFEFF[{"on":"lab","host":"login.test","name":"ORIX"}]';
   const api=scheduler({
-    machines:()=>[{name:"lab",layout}],readFile:async()=>config,
+    machines:()=>[{name:"lab",layout}],readTextFile:async()=>config,
     exec:async(cmd)=>{
       if(cmd==="sh")return {code:127,stderr:""};
       reads++;
