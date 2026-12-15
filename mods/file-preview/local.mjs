@@ -43,7 +43,15 @@ try{
   if(machine.startsWith("-")||!file.startsWith("/")||/[\x00-\x1f]/.test(file)||
     !/\.(pdf|md|markdown|png|jpe?g|gif|webp|svg|avif|tiff?|csv|tsv|txt|json|html?)$/i.test(file)) fail("Unsupported file");
   if(!mac && /[\\:*?"<>|]/.test(file)) fail("The path contains a character Windows cannot open.");
-  const path=machine?copy():file;
+  let path=machine?copy():file;
+  if(machine && /\.html?$/i.test(path) && mode!=="copy"){
+    const script=readFileSync(join(import.meta.dirname,"static_html.py"),"utf8");
+    const page=spawnSync(join(homedir(),".local/bin/hc"),["exec","--on",machine,"--","python3","-I","-c",script,file],
+      {timeout:45000,maxBuffer:20*1024*1024});
+    if(page.error || page.status!==0 || !page.stdout.length)fail("Could not build a static HTML snapshot.");
+    path+=".static.html";
+    appendFileSync(path,page.stdout,{flag:"wx",mode:0o600});
+  }
   if(!statSync(path).isFile()) fail("File unavailable");
   if(mode!=="copy" && mac){
     if(/\.html?$/i.test(path)) (await import("../reader/renderer/open-browser.mjs")).openHtml(path);

@@ -28,7 +28,7 @@ if (on && !hit && !/^\d+:\d+:\d+:-?\d+:-?\d+$/.test(version)) fail('Invalid PDF 
 const end = stdout.indexOf(10,first+1);
 const count = hit ? cached.count : Number(stdout.subarray(first+1,end).toString());
 const png = hit ? cached.bytes : stdout.subarray(end+1);
-if ((!hit && end<=first+1) || !Number.isSafeInteger(count) || count<Number(page) || png.length < 24 ||
+if ((!hit && end<=first+1) || !Number.isSafeInteger(count) || count>100000 || count<Number(page) || png.length < 24 ||
     png.subarray(0,8).toString('hex')!=='89504e470d0a1a0a') fail('Incomplete PDF response.');
 const name = hit ? cached.name : cache.put(version,png,count);
-console.log(JSON.stringify({path:'data/file-preview/'+name,count,width:png.readUInt32BE(16),height:png.readUInt32BE(20)}));
+console.log(JSON.stringify({version:hit?cached.version:version,path:'data/file-preview/'+name,count,width:png.readUInt32BE(16),height:png.readUInt32BE(20)}));

@@ -105,7 +105,7 @@ function sidebar(detail=false) {
   }
   return state;
 }
-const supported=/\.(pdf|md|markdown|png|jpe?g|gif|webp|svg|avif|tiff?|csv|tsv|txt|json|html?)$/i;
+const supported=/\.(pdf|md|markdown|png|jpe?g|gif|webp|svg|avif|tiff?|csv|tsv|txt|json|html?|py|pyi|pyx|sh|bash|zsh|slurm|sbatch|pbs|c|h|cc|cpp|cxx|hh|hpp|cu|cuh|rs|go|java|kt|scala|swift|js|mjs|cjs|jsx|ts|tsx|mts|cts|jsonc|ya?ml|toml|ini|cfg|conf|lua|rb|pl|php|r|jl|m|sql|tex|bib|sty|cls|css|scss|xml|vue|svelte|proto|cmake|mk|diff|patch|log|out|err|ipynb|ps1|f90|dart|zig|mdx)$/i;
 const focusedHere=s=>window()?.active && focused()?.terminal===s.id && focused()?.tab===s.tab;
 function show(view,s,cx) {
   view.waiting=false;

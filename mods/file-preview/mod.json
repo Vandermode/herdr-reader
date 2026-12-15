@@ -1,6 +1,13 @@
 {
   "place": "none",
   "link_handlers": [
-    {"kind": "file", "pattern": "(?i)\\.(pdf|md|markdown|png|jpe?g|gif|webp|svg|avif|tiff?|csv|tsv|txt|json|html?)(?:#page=\\d+)?$"}
+    {
+      "kind": "file",
+      "pattern": "(?i)\\.(pdf|md|markdown|png|jpe?g|gif|webp|svg|avif|tiff?|csv|tsv|txt|json|html?|py|pyi|pyx|sh|bash|zsh|slurm|sbatch|pbs|c|h|cc|cpp|cxx|hh|hpp|cu|cuh|rs|go|java|kt|scala|swift|js|mjs|cjs|jsx|ts|tsx|mts|cts|jsonc|ya?ml|toml|ini|cfg|conf|lua|rb|pl|php|r|jl|m|sql|tex|bib|sty|cls|css|scss|xml|vue|svelte|proto|cmake|mk|diff|patch|log|out|err|ipynb|ps1|f90|dart|zig|mdx)(?::\\d+(?::\\d+|-\\d+)?|#L\\d+(?:-L?\\d+)?|#page=\\d+)?$"
+    },
+    {
+      "kind": "url",
+      "pattern": "(?i)^(vscode|vscode-insiders|cursor|windsurf)://file/.*\\.(pdf|md|markdown|png|jpe?g|gif|webp|svg|avif|tiff?|csv|tsv|txt|json|html?|py|pyi|pyx|sh|bash|zsh|slurm|sbatch|pbs|c|h|cc|cpp|cxx|hh|hpp|cu|cuh|rs|go|java|kt|scala|swift|js|mjs|cjs|jsx|ts|tsx|mts|cts|jsonc|ya?ml|toml|ini|cfg|conf|lua|rb|pl|php|r|jl|m|sql|tex|bib|sty|cls|css|scss|xml|vue|svelte|proto|cmake|mk|diff|patch|log|out|err|ipynb|ps1|f90|dart|zig|mdx)(?::\\d+(?::\\d+|-\\d+)?|#L\\d+(?:-L?\\d+)?|#page=\\d+)?$"
+    }
   ]
 }

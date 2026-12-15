@@ -34,7 +34,7 @@ test('PDF links preserve remote machine, page and encoded filename; Markdown reu
 
 test('reject malformed URLs, unsafe characters and unsupported extensions', async () => {
   const {open,events} = preview();
-  for (const raw of ['file:///a%00.pdf','file:///x%ab.md','file://other/a.pdf','./script.sh']) {
+  for (const raw of ['file:///a%00.pdf','file:///x%ab.md','file://other/a.pdf','./unknown.bin']) {
     assert.equal(await open(raw,null), 'pass');
   }
   assert.equal(events.length,0);

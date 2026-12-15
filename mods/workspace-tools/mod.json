@@ -1,0 +1,11 @@
+{
+  "place": "none",
+  "title": "Workspace Tools",
+  "overlay": { "kind": "dialog", "width": 640, "height": 500 },
+  "palette": [
+    {"title":"Slurm jobs","command":"workspace-tools.jobs","words":"queue cluster running pending"},
+    {"title":"Dictate a message","command":"workspace-tools.dictate","words":"speak voice whisper"},
+    {"title":"Download from a machine","command":"mod.open","args":{"name":"workspace-tools"},"words":"transfers download file folder cluster"}
+  ],
+  "link_handlers": [{"kind":"file","pattern":"."}]
+}

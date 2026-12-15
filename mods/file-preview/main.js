@@ -1,6 +1,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { appHome, exec, props, readTextFile, settings, theme, shared, setShared, focused, run, layout } from "herdr";
+import { appHome, exec, props, readTextFile, settings, theme, shared, setShared, focused, run, layout, openOverlay, window } from "herdr";
+import { Pages } from "./pages.js";
+import { language, mark, snapshot } from "./source.js";
 import Reader from "./reader.js";
 
 // Herdr keeps appHome on Windows. Local exec runs in its WSL distribution.
@@ -41,9 +43,61 @@ class Document extends View {
     this.page=this.pdf ? p.page || 1 : 1;
     this.zoom=1; this.fit=true; this.width=800; this.height=650;
     this.error=""; this.busy=false;
-    this.refreshKey=0;
-    if(/\.(md|markdown|png|jpe?g|gif|webp|svg|avif|tiff?)$/i.test(this.file)) this.read(cx);
-    else if(this.file) this.load(cx,this.page);
+    this.line=p.line || 0; this.last=p.end || this.line;
+    this.log=/\.(log|out|err)$/i.test(this.file);
+    this.follow=this.log && !this.line;
+    this.wrap=true;
+    this.embedded=/\.(md|markdown|png|jpe?g|gif|webp|svg|avif|tiff?)$/i.test(this.file);
+    this.code=!this.embedded && !this.pdf && !this.html && !/\.[ct]sv$/i.test(this.file);
+    if(this.embedded)this.read(cx);
+    else if(this.file)this.load(cx,this.page);
+    if(this.pdf)cx.timer.every(180,cx=>{if(window()?.visible)this.pages?.tick(this,cx);});
+    if(!/\.(md|markdown)$/i.test(this.file)){
+      cx.timer.every(this.log?3000:6500,cx=>{if(window()?.visible)this.watch(cx);});
+      if(!this.code)this.watch(cx,true);
+    }
+  }
+
+  watch(cx,initial=false) {
+    if(this.checking || (this.busy && !initial) || this.paused)return;
+    if(this.code){this.load(cx,1,false,true);return;}
+    this.checking=true;
+    cx.spawn(async cx=>{
+      try {
+        const {stamp}=await snapshot(this,"stat");
+        if(this.stamp && stamp!==this.stamp && !this.busy){
+          if(this.reader)this.read(cx);else this.load(cx,this.pdf?1:this.page);
+        }
+        this.stamp=stamp;
+      }catch{}finally{this.checking=false;}
+    });
+  }
+
+  async pdfPage(page,refresh=false){
+    const result=await exec("node",[await helper("page.mjs"),this.on||"",this.file,String(page),
+      refresh?"refresh":"preview"],{timeout:60000});
+    if(result.code!==0)throw Error(result.stderr.trim()||"PDF preview failed");
+    return JSON.parse(result.stdout);
+  }
+
+  async source(cx,refresh) {
+    const {text,stamp,size}=await snapshot(this,this.follow?"tail":"head",refresh?"":this.stamp);
+    if(!refresh && this.stamp===stamp)return;
+    const keep=this.editor?.selected_range()||{start:0,end:0};
+    if(this.editor)this.editor.set_value(text);
+    else this.editor=EditorState.new({readonly:true,value:text,language:language(this.file),line_numbers:true,
+      font_family:settings().font_family,font_size:13,soft_wrap:this.wrap});
+    const editor=this.editor;
+    this.stamp=stamp;
+    this.limit=this.follow && size>262144?"Last 256 KiB":!this.follow && size>1048576?"First 1 MiB":"";
+    const pos=this.line?mark(text,this.line,this.last):null;
+    this.excerpt=this.line?(pos?"L"+this.line+"   "+text.slice(pos.start,pos.end).split("\n")[0].slice(0,200):"Line outside preview"):"";
+    const end=text.length;
+    const target=pos || (this.follow?{start:end,end}:{start:Math.min(keep.start,end),end:Math.min(keep.end,end)});
+    editor.set_selected_range(target);
+    if(pos || this.follow)cx.timer.after(100,cx=>{
+      if(this.editor===editor && this.stamp===stamp){editor.set_selected_range(target);cx.notify();}
+    });
   }
 
   read(cx,refresh=false) {
@@ -52,17 +106,18 @@ class Document extends View {
     cx.notify();
   }
 
-  load(cx,page,refresh=false) {
+  load(cx,page,refresh=false,quiet=false) {
     if(this.busy) return;
-    this.busy=true; this.error=""; cx.notify();
+    const before=this.stamp, oldError=this.error;
+    this.busy=true; if(!quiet)cx.notify();
     cx.spawn(async cx=>{
       try {
         if(this.pdf) {
-          const result=await exec("node",[await helper("page.mjs"),
-            this.on || "",this.file,String(page),refresh?"refresh":"preview"],{timeout:60000});
-          if(result.code!==0) throw Error(result.stderr.trim() || "PDF preview failed");
-          this.media=JSON.parse(result.stdout);
+          this.media=await this.pdfPage(page,refresh);
           this.count=this.media.count;
+          this.pages=new Pages(this.media,page,n=>this.pdfPage(n));
+        } else if(this.code) {
+          await this.source(cx,refresh);
         } else {
           const text=await readTextFile(this.file,{on:this.on});
           if(text===null) throw Error("Cannot read the file. Check the path, permissions and 1 MiB text limit.");
@@ -74,12 +129,12 @@ class Document extends View {
           this.editor=EditorState.new({readonly:true,value:text,language:this.file.split(".").pop(),
             font_family:settings().font_family,font_size:13,soft_wrap:!this.rows && !this.html});
         }
-        this.page=page;
+        this.error=""; this.page=page;
       } catch(e) {
-        if(this.pdf) this.media=null;
+        if(this.pdf){this.media=null;this.pages=null;}
         this.error=String(e.message || e).slice(0,360);
       }
-      finally { this.busy=false; cx.notify(); }
+      finally { this.busy=false; if(!quiet || before!==this.stamp || oldError!==this.error)cx.notify(); }
     });
   }
 
@@ -119,7 +174,7 @@ class Document extends View {
         .on_click((_e,cx)=>action(cx)))
       .child(icon(id)).when(!!label,e=>e.child(label));
     const sep=()=>div().w(1).h(15).mx(5).bg(t.border);
-    const move=(cx,n)=>{if(this.pdf) this.load(cx,n); else { this.page=n; cx.notify(); }};
+    const move=(cx,n)=>{if(this.pdf){this.pages.move(n);this.page=n;cx.notify();} else { this.page=n; cx.notify(); }};
     const avail=Math.max(100,this.width-40);
     const width=m && this.fit ? Math.min(avail,Math.max(110,this.height-164)*m.width/m.height) : avail*this.zoom;
     const scale=(cx,factor)=>{this.zoom=factor===1?1:Math.max(.05,Math.min(4,width/avail*factor));this.fit=false;cx.notify();};
@@ -134,9 +189,22 @@ class Document extends View {
           .bg(this.pdf?"#e8574515":t.accent+"14").text_color(this.pdf?"#de5445":t.accent).child(icon("file",20)))
         .child(v_flex().flex_1().min_w(0).gap(3).pl(3).child(div().text_size(13.5).font_semibold().truncate().child(file))
           .child(div().text_size(11).text_color(t.muted).truncate().child(ext+"   ·   "+source)))
-        .child(button("open",this.on?"Open a local copy. Edits stay on this computer.":"Open in the default application",cx=>this.local(cx),true,this.opening,label))
+        .when(!!this.on,e=>e.child(div().id("download").px(7).py(5).rounded(6).cursor_pointer().text_color(t.accent)
+          .hover(s=>s.bg(t.hover)).tooltip("Download file or folder")
+          .on_click(()=>openOverlay({mod:"workspace-tools",kind:"dialog",width:630,height:480,props:{tool:"transfer",on:this.on,file:this.file}}))
+          .child(narrow?"\u2193":"Download")))
+        .when(!this.code || /\.(txt|json)$/i.test(file),e=>e.child(button("open",this.html && this.on?"Open a static copy with local images and CSS":this.on?"Open a local copy. Edits stay on this computer.":"Open in the default application",cx=>this.local(cx),true,this.opening,label)))
         .when(!narrow,e=>e.child(button("reload","Reload file",reload,false,this.busy)))
         .child(button("close","Close preview",close)))
+      .when(this.code,e=>e.child(h_flex().h(32).px(12).gap(12).items_center().flex_none().text_color(t.muted)
+        .child(div().flex_1().truncate().child(this.excerpt||"Read only"))
+        .child(this.limit||"")
+        .when(this.log,b=>b.child(div().id("follow").cursor_pointer().text_color(t.accent)
+          .on_click((_e,cx)=>{if(this.busy)return;this.follow=!this.follow;this.line=0;this.paused=!this.follow;
+            if(this.follow)this.load(cx,1,true);cx.notify();}).child(this.follow?"Pause":"Follow tail")))
+        .child(div().id("wrap").cursor_pointer().text_color(t.accent)
+          .on_click((_e,cx)=>{this.wrap=!this.wrap;this.editor?.set_soft_wrap(this.wrap);cx.notify();})
+          .child(this.wrap?"Unwrap":"Wrap"))))
       .when(Boolean(m||this.rows),el=>el.child(h_flex().px(narrow?6:13).h(41).flex_none().gap(2).items_center().border_b(1).border_color(t.border)
         .when(this.count>1,b=>b.child(button("prev","Previous page",cx=>move(cx,this.page-1),false,this.busy||this.page===1)))
         .child(div().px(6).text_color(t.muted).child(this.busy?"Loading…":this.page+" / "+this.count))
@@ -150,9 +218,7 @@ class Document extends View {
         .when(Boolean(this.rows),b=>b.child(div().id("raw").cursor_pointer().px(9).py(5).rounded(6).text_color(t.accent)
           .hover(s=>s.bg(t.hover)).on_click((_e,cx)=>{this.raw=!this.raw;cx.notify();}).child(this.raw?"Table":"Source")))))
       .when(Boolean(this.openError||this.error),e=>e.child(div().px(15).py(10).text_color(t.blocked).child(this.openError||this.error)))
-      .child(m ? div().id("paper-"+this.page).flex_1().min_h(0).overflow_scroll().p(18).bg(settings().dark?"#17191e":"#eef0f3")
-        .child(v_flex().w_full().when(width>avail,b=>b.w(width)).items_center().child(div().w(width).h(width*m.height/m.width).flex_none().shadow_md()
-          .bg("#ffffff").child(image(m.path).w(width).h(width*m.height/m.width))))
+      .child(m ? this.pages.render(width,avail,settings().dark)
         : this.reader ? div().flex_1().min_h(0).child(this.reader)
         : this.rows && !this.raw ? this.grid(t) : this.editor ? Editor.new(this.editor).flex_1().min_h(0)
         : v_flex().flex_1().justify_center().items_center().gap(10).text_color(t.muted)

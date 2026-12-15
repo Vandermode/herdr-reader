@@ -9,7 +9,7 @@ Available to the Herdr community through the `herdr-mod` topic. [RECIPE.md](RECI
 ## Right-hand previews on macOS and Windows with WSL
 
 On macOS, use [Vandermode/herdr-setup](https://github.com/Vandermode/herdr-setup) to install the
-two preview mods and their matching main-powr layout. The standalone install below
+preview and workspace mods and their matching main-powr layout. The standalone install below
 only installs Reader and optionally Files.
 
 Normal clicks stay in Codex. To open a supported terminal file link directly
@@ -22,10 +22,52 @@ file-panel prompts in Codex CLI 0.177.1. Other versions may differ.
 **Open locally** launches the system viewer. For a remote file this downloads an independent
 copy (up to 100 MiB) under ~/Library/Caches/Herdr/Opened Files on macOS or
 ~/.cache/herdr-reader/opened in WSL.
-Edits stay local. Save important changes outside the cache. HTML opens in a browser
-on request, without copying adjacent assets. Remote PDF previews use python3,
-pdfinfo and pdftoppm on the server to transfer only the requested page.
+Edits stay local. Save important changes outside the cache. A remote HTML page opens
+on request as a static snapshot. Script execution and network loading are blocked.
+The snapshot includes up to 48 references to CSS and raster images from within the
+page folder (2 MiB markup, 8 MiB linked assets). Use Download for the original.
+Remote PDF previews use python3, pdfinfo and pdftoppm on the server. The continuous
+viewer renders visible pages and prefetches one neighbor on each side.
 Both backends need Node 22.16+ and hc in ~/.local/bin.
+
+### Code and workspace tools
+
+These features adapt ideas from [Matheus's Viewr branch](https://github.com/matheusvms/herdr-setup/tree/b1c87e862553e65fb7bd36c572a8649a0ba346f1)
+to Reader's single preview dock and the existing Herdr Core connection.
+
+- Open a source link such as `train.py:120-135`, `run.sh#L7` or `vscode://file/tmp/run.py:5`.
+  Reader uses a read-only editor with line numbers and language-dependent highlighting.
+  It checks for changes, joins unique soft wraps, and tries a bounded search below the
+  terminal folder for missing relative paths. The preview reads the first 1 MiB.
+  Logs ending in .log, .out or .err follow the last 256 KiB until paused.
+- Expand **Jobs** below Agents to see your Slurm queue. It polls connected hosts
+  every minute and uses sacct for completion notices. Select a job to follow stdout
+  when Slurm reports an accessible path. The last eight departures per host remain
+  in the current session. Log contents stay out of notifications.
+- For a cluster behind a connected gateway, create a private
+  `data/workspace-tools/routes.json` in the Herdr app directory, for example
+  `[{"name":"Compute","on":"lab","host":"user@login.example.org","key":"/home/user/.ssh/cluster"}]`.
+  The key path belongs to the gateway. SSH uses batch mode and strict host-key
+  checking. The optional key is unnecessary for a configured SSH alias.
+- Use **Download** in Reader or **Transfers → +** to browse a connected machine.
+  Ctrl/Cmd-click on other remote files and folders opens the same dialog. Pick a
+  local destination. Transfers use a detached Python 3 worker, the local hc binary
+  and 4 MiB chunks. Pause takes effect between chunks. Resume checks source versions.
+  Downloads never replace an existing file. Hidden partial folders stay next to
+  the destination. Hiding a row leaves any partial data in place. Symlinks, special
+  files, incompatible names and trees over 20,000 entries are refused.
+- Select **Dictate → Record** for local Whisper transcription, then **Stop and
+  transcribe** and **Copy draft**. Review the draft before pasting it into a terminal.
+  Only Record starts capture. A clip lasts up to 60 seconds. Closing the dialog
+  stops the heartbeat and capture expires within six seconds. Allow microphone
+  access on first use. Edit `~/.local/share/herdr-reader/voice/words.txt` to add
+  vocabulary or corrections such as `her door => Herdr`.
+
+Run `bash ~/.config/herdr-app/mods/workspace-tools/setup-voice.sh` once on Mac
+with Homebrew. On Windows run the same script from WSL using the mounted path
+to your Windows Herdr profile. It targets Ubuntu 24.04 with WSLg, uv, Git,
+make and g++. It installs tools and a checksum-verified Whisper large-v3-turbo
+model under the current user's home. No audio is sent to the cluster.
 
 ### Remote reuse
 
