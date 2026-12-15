@@ -129,7 +129,18 @@ function transfer(t){
   const home=fixture(t);
   const bin=join(home,".local/bin"),dest=join(home,"out");
   mkdirSync(bin,{recursive:true});mkdirSync(dest);
-  writeFileSync(join(bin,"hc"),'#!/bin/sh\nset -eu\ntest "$1" = exec && test "$2" = --on && test "$3" = lab && test "$4" = --\nshift 4\nif [ "$5" = chunk ];then sleep .12;fi\nexec "$@"\n',{mode:0o700});
+  writeFileSync(join(bin,"hc"),[
+    "#!/bin/sh","set -eu",
+    'if [ "$1" = run ];then',
+    '  test "$2 $3 $4 $5 $6" = "--bg --rm --no-parent --no-notify --" || exit 1',
+    '  shift 6',
+    '  echo started >> "$HOME/workers"',
+    '  "$@" </dev/null >/dev/null 2>&1 &',
+    '  exit 0',
+    'fi',
+    'test "$1" = exec && test "$2" = --on && test "$3" = lab && test "$4" = -- || exit 1',
+    'shift 4','if [ "$5" = chunk ];then sleep .12;fi','exec "$@"'
+  ].join("\n")+"\n",{mode:0o700});
   function invoke(...args){
     return spawnSync("python3",["-I",join(root,"workspace-tools/transfer.py"),...args],
       {encoding:"utf8",env:{...process.env,HOME:home}});
@@ -156,6 +167,8 @@ test("detached folder downloads pause and resume without clobbering an existing 
   assert.equal(JSON.parse(call("browse","lab",dir)).length,2);
   call("start","lab",dir,dest);
   const j=await until("Downloading");
+  assert.equal(readFileSync(join(home,"workers"),"utf8"),"started\n");
+  assert.notEqual(invoke("resume",j.id).status,0);
   for(let i=0;i<100 && !JSON.parse(call("list"))[0].done;i++)await wait(20);
   call("pause",j.id);
   const paused=await until("Paused");
@@ -163,9 +176,22 @@ test("detached folder downloads pause and resume without clobbering an existing 
   assert.ok(!existsSync(join(dest,"my files")));
   call("resume",j.id);
   await until("Completed");
+  assert.equal(readFileSync(join(home,"workers"),"utf8"),"started\nstarted\n");
   assert.deepEqual(readFileSync(join(dest,"my files/weights.bin")),bytes);
   assert.ok(existsSync(join(dest,"my files/empty")));
   assert.notEqual(invoke("start","lab",dir,dest).status,0);
+});
+
+test("failed Core launch is reported and cannot silently leave a checked-out transfer",unix,async t=>{
+  const {call,invoke,until,home,dest}=transfer(t);
+  const src=join(home,"weights");
+  writeFileSync(src,"abc");
+  writeFileSync(join(home,".local/bin/hc"),"#!/bin/sh\nexit 9\n");
+  assert.notEqual(invoke("start","lab",src,dest).status,0);
+  const state=await until("Failed");
+  assert.match(state.error,/Core/);
+  assert.ok(!existsSync(join(dest,"weights")));
+  assert.equal(JSON.parse(call("list")).length,1);
 });
 
 test("a changed source cannot be resumed into a mixed file",unix,async t=>{

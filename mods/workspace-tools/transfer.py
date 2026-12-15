@@ -1,4 +1,4 @@
-"""Detached, resumable hc downloads. Keep control files private and publish without replacement."""
+"""Core-managed, resumable downloads. Keep control files private and publish without replacement."""
 import base64
 import ctypes
 import errno
@@ -156,23 +156,57 @@ def copy(job, state):
     partial.rmdir()
 
 
-def lock(job):
+def lock(job, *, wait=False):
     handle = (job / "lock").open("a")
-    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+    except OSError:
+        handle.close()
+        raise
     return handle
 
 
+def pending(state):
+    return bool(state.get("request")) and 0 <= time.time() - state.get("requested", 0) < 15
+
+
 def launch(job):
-    with lock(job) as handle:
-        (job / "pause").unlink(missing_ok=True)
+    # Core reaps the entire process tree of an exec when that command exits.
+    # Ask the same Core to own a background run without a parent or workspace
+    # labels. Its temporary terminal is removed automatically when it exits.
+    with lock(job):
         state = json.loads((job / "status").read_text())
         if state["status"] == "Completed":
             return
-        state.update(status="Checking", speed=0, error="")
+        if pending(state):
+            raise ValueError("Already starting.")
+        (job / "pause").unlink(missing_ok=True)
+        request = secrets.token_hex(12)
+        state.update(status="Checking", speed=0, error="", request=request, requested=time.time())
         save(job / "status", state)
-        subprocess.Popen([sys.executable, "-I", __file__, "worker", job.name, str(handle.fileno())],
-                         pass_fds=(handle.fileno(),), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            subprocess.run([HC, "run", "--bg", "--rm", "--no-parent", "--no-notify", "--",
+                            sys.executable, "-I", str(Path(__file__).resolve()), "worker", job.name, request],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            state.update(status="Failed", request=None, error="Herdr Core could not start the download. Resume to retry.")
+            save(job / "status", state)
+            raise ValueError(state["error"]) from exc
+
+
+def worker(job, request):
+    with lock(job, wait=True):
+        state = json.loads((job / "status").read_text())
+        if state.get("request") != request or state["status"] != "Checking":
+            return
+        state.pop("request")
+        state.pop("requested", None)
+        save(job / "status", state)
+        try:
+            copy(job, state)
+        except Exception as exc:
+            state.update(status="Failed", error=str(exc)[:180])
+        save(job / "status", state)
 
 
 def main(action, *args):
@@ -188,11 +222,12 @@ def main(action, *args):
                 try:
                     with lock(p.parent):
                         state = json.loads(p.read_text())
-                        if state["status"] in ("Checking", "Downloading"):
+                        if state["status"] in ("Checking", "Downloading") and not pending(state):
                             state["status"] = "Interrupted"
                 except BlockingIOError:
                     pass
             state.pop("owner", None)
+            state.pop("request", None)
             items.append(state)
         print(json.dumps(items))
         return
@@ -215,19 +250,15 @@ def main(action, *args):
         raise ValueError("Invalid transfer.")
     job = ROOT / args[0]
     if action == "worker":
-        os.fstat(int(args[1]))
-        state = json.loads((job / "status").read_text())
-        try:
-            copy(job, state)
-        except Exception as e:
-            state.update(status="Failed", error=str(e)[:180])
-        save(job / "status", state)
+        worker(job, args[1])
     elif action == "pause":
         (job / "pause").touch()
     elif action == "resume":
         launch(job)
     elif action == "hide":
         with lock(job):
+            if pending(json.loads((job / "status").read_text())):
+                raise ValueError("Wait for the transfer to start.")
             (job / "status").rename(job / "hidden")
     elif action == "show":
         dest = Path(json.loads((job / "status").read_text())["dest"])

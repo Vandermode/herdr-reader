@@ -51,8 +51,9 @@ to Reader's single preview dock and the existing Herdr Core connection.
   checking. The optional key is unnecessary for a configured SSH alias.
 - Use **Download** in Reader or **Transfers → +** to browse a connected machine.
   Ctrl/Cmd-click on other remote files and folders opens the same dialog. Pick a
-  local destination. Transfers use a detached Python 3 worker, the local hc binary
-  and 4 MiB chunks. Pause takes effect between chunks. Resume checks source versions.
+  local destination. Core owns each Python 3 worker via `hc run --bg --rm` with
+  no parent or workspace labels. It continues after the dialog closes and removes
+  the temporary terminal on exit. Pause takes effect between 4 MiB chunks. Resume checks source versions.
   Downloads never replace an existing file. Hidden partial folders stay next to
   the destination. Hiding a row leaves any partial data in place. Symlinks, special
   files, incompatible names and trees over 20,000 entries are refused.
@@ -68,6 +69,10 @@ with Homebrew. On Windows run the same script from WSL using the mounted path
 to your Windows Herdr profile. It targets Ubuntu 24.04 with WSLg, uv, Git,
 make and g++. It installs tools and a checksum-verified Whisper large-v3-turbo
 model under the current user's home. No audio is sent to the cluster.
+
+For a transport smoke test, run `python3 -I tests/transfer-core.py` with hc on PATH.
+It uses two scratch sessions, exercises the same `hc exec` launch as the app,
+checks every byte and verifies automatic removal of the worker.
 
 ### Remote reuse
 
