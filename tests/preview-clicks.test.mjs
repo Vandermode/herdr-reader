@@ -11,7 +11,7 @@ const read = name => readFileSync(join(mods,name),"utf8").replace(/^import .*;\r
 
 function fixture(terminal_math) {
   const events=[], timers=[], handlers=new Map();
-  let release, tick, current, shared;
+  let release, tick, current, shared, hover;
   const page={pane:"p1",tab:"tab1",terminal:"lab/t43",focused:true,program:{name:"Codex"}};
   let focused=page;
   const cx={stop_propagation(){},notify(){},timer:{
@@ -21,6 +21,7 @@ function fixture(terminal_math) {
     let id;
     const e=new Proxy({},{get:(_,name)=>(...args)=>{
       if(name==="id")id=args[0];
+      if(name==="on_hover" && id==="pane-head-p1")hover=args[0];
       if(name==="on_window_mouse_up")release=args[1];
       if(name==="on_click" && id)handlers.set(id,args[0]);
       if(name==="when" && args[0])args[1](e);
@@ -63,6 +64,7 @@ function fixture(terminal_math) {
       flush();
     },
     explicit(){handlers.get("preview")({},cx);},
+    hover(value){hover(value,cx);render();},
     math(){handlers.get("inline-math")({},cx);render();},
     direct(raw){return host.handleLink({link:{raw},source:{tab:page.tab,machine:"lab",cwd:"/project"}});}
   };
@@ -78,6 +80,18 @@ test("native math toggles source in place without opening the dock",()=>{
   assert.ok(!disabled.handlers.has("inline-math") && !disabled.handlers.has("preview-math"));
   const stock=fixture();
   assert.ok(stock.handlers.has("preview-math") && !stock.handlers.has("inline-math"));
+});
+
+test("Codex keeps the math action available without invisible pane controls",()=>{
+  const f=fixture(true);
+  for (const hovered of [false,true,false]) {
+    f.hover(hovered);
+    assert.ok(f.handlers.has("inline-math"));
+    for (const id of ["ph-r-p1","ph-d-p1","ph-z-p1","ph-x-p1"]) {
+      assert.equal(f.handlers.has(id),hovered);
+    }
+  }
+  assert.deepEqual(f.events,[]);
 });
 
 test("math reads only selected or visible rows and rejoins wrapped equations",()=>{
