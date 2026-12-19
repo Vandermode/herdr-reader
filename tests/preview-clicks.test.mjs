@@ -9,7 +9,7 @@ const mods = process.env.READER_TEST_MODS || join(import.meta.dirname, "../mods"
 const read = name => readFileSync(join(mods,name),"utf8").replace(/^import .*;\r?$/gm,"")
   .replace(/export default class Pane/, "this.Pane = class Pane").replace(/export /g,"");
 
-function fixture() {
+function fixture(terminal_math) {
   const events=[], timers=[], handlers=new Map();
   let release, tick, current, shared;
   const page={pane:"p1",tab:"tab1",terminal:"lab/t43",focused:true,program:{name:"Codex"}};
@@ -44,7 +44,8 @@ function fixture() {
   const host={View:class {},div:el,h_flex:el,svg:el,image:el,theme:()=>({accent:"#fff"}),
     panes:()=>[page],focused:()=>focused,props:()=>({pane:page.pane}),home:()=>"/home/test",
     window:()=>({visible:true,active:true}),terminalRows:rows,run:(cmd,args)=>events.push([cmd,args]),
-    shared:()=>"main-powr",setShared:(k,v)=>{shared=v;events.push([k,v]);}};
+    settings:()=>({terminal_math}),
+    shared:k=>k==="terminal.math.showSource"?shared:"main-powr",setShared:(k,v)=>{shared=v;events.push([k,v]);}};
   vm.runInNewContext(read("preview-pane/sidebar.js")+"\n"+read("preview-pane/main.js")+"\n"+read("file-preview/link.js"),host);
   const view=new host.Pane();
   view.init({},cx);
@@ -62,9 +63,22 @@ function fixture() {
       flush();
     },
     explicit(){handlers.get("preview")({},cx);},
+    math(){handlers.get("inline-math")({},cx);render();},
     direct(raw){return host.handleLink({link:{raw},source:{tab:page.tab,machine:"lab",cwd:"/project"}});}
   };
 }
+
+test("native math toggles source in place without opening the dock",()=>{
+  const f=fixture(true);
+  assert.ok(!f.handlers.has("preview-math"));
+  f.math();
+  f.math();
+  assert.deepEqual(f.events,[["terminal.math.showSource",true],["terminal.math.showSource",false]]);
+  const disabled=fixture(false);
+  assert.ok(!disabled.handlers.has("inline-math") && !disabled.handlers.has("preview-math"));
+  const stock=fixture();
+  assert.ok(stock.handlers.has("preview-math") && !stock.handlers.has("inline-math"));
+});
 
 test("math reads only selected or visible rows and rejoins wrapped equations",()=>{
   const host={};

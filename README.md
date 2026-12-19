@@ -97,7 +97,12 @@ separate editable copy. Cache cleanup never deletes those working copies.
 
 ### Equations
 
-Click **∑ Math** in the focused Codex pane header to typeset LaTeX from
+With [Herdr Preview](https://github.com/Vandermode/herdr-app), complete display
+equations render in place in Codex. Select the rows to copy TeX or use
+**∑ Source** and **∑ Render** to switch all Codex panes between the two views.
+This choice persists locally. No dock opens and the terminal keeps its width.
+
+On a stock desktop build, click **∑ Preview** in the focused Codex pane header to typeset LaTeX from
 selected terminal rows or the current view (up to 128 rows and 32 equations).
 Delimiters include \[...\], \(...\), $$...$$ and $...$. Click again after
 scrolling. Reader opens the results in the right dock, leaving the terminal

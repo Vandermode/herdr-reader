@@ -1,7 +1,9 @@
 import {poll,preview,previewMath} from "./sidebar.js";
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, window } from "herdr";
+import { panes, props, run, theme, home, window, settings, shared, setShared } from "herdr";
+
+const mathSourceKey = "terminal.math.showSource";
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -65,6 +67,8 @@ export default class Pane extends View {
     const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
     const st = p.status;
     this.codex = p.focused && /codex/i.test(p.program?.name||"");
+    const nativeMath = this.codex && settings().terminal_math;
+    const showSource = nativeMath && shared(mathSourceKey) === true;
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
@@ -84,11 +88,20 @@ export default class Pane extends View {
         .child(svg("mods/pane/unzoom.svg").size(12))
         .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
       .child(div().flex_1().truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
-      .when(this.codex,el=>el.child(div().id("preview-math").flex_none().px(8).py(4).rounded(6)
+      .when(nativeMath,el=>el.child(div().id("inline-math").flex_none().px(8).py(4).rounded(6)
+        .text_color(base.accent).cursor_pointer().hover(s=>s.bg(base.accent+"14"))
+        .tooltip(showSource ? "Typeset display equations inside Codex terminals" : "Show original LaTeX in Codex terminals")
+        .on_click((_e,cx)=>{
+          cx.stop_propagation();
+          setShared(mathSourceKey, shared(mathSourceKey) !== true);
+          cx.notify();
+        })
+        .child(showSource ? "∑ Render" : "∑ Source")))
+      .when(this.codex && nativeMath === undefined,el=>el.child(div().id("preview-math").flex_none().px(8).py(4).rounded(6)
         .text_color(base.accent).cursor_pointer().hover(s=>s.bg(base.accent+"14"))
         .tooltip("Typeset LaTeX from the selection or current terminal view in Reader")
         .on_click((_e,cx)=>{cx.stop_propagation();previewMath(this,cx);})
-        .child(this.mathNotice || (this.mathBusy ? "Rendering…" : "∑ Math"))))
+        .child(this.mathNotice || (this.mathBusy ? "Rendering…" : "∑ Preview"))))
       .when(Boolean(this.codex && this.label),el=>el.child(div().id("preview").flex_none().px(8).py(4).gap(5).flex().items_center()
         .rounded(6).bg(base.accent+"12").text_color(base.accent).cursor_pointer()
         .hover(s=>s.bg(base.accent+"25")).child(svg("mods/pane/split-right.svg").size(13))
