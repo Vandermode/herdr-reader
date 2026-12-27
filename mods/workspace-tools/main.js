@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Textarea, TextareaState, Editor, EditorState } from "gpui-base";
 import { appHome, exec, props, run, theme, checking, focused, machines, openOverlay, closeOverlay, notify, pickFolder, setShared, shared, nextCommand } from "herdr";
-import { inspect, routes, readLog, machineState, counts, jobsTitle } from "./jobs.js";
+import { inspect, routes, readLog, machineState, counts, jobsTitle, resourceLabel } from "./jobs.js";
 
 async function helper(name,args,timeout=15000){
   let home=appHome();
@@ -24,6 +24,7 @@ function progress(j){
   return j.status+" "+Math.floor(100*j.done/j.total)+"% · "+readable(j.total)+speed;
 }
 
+const clusterKey="workspace-tools.jobsCluster";
 const dialog=(tool,options={})=>openOverlay({mod:"workspace-tools",kind:"dialog",width:640,height:500,props:{tool,...options}});
 function button(id,label,action,selected=false,tip=""){
   const t=theme();
@@ -40,6 +41,7 @@ export default class Tools extends View {
     const saved=localStorage.getItem("section");
     this.discover=this.bar && saved==null;
     this.tool=this.bar?(saved||""):p.tool||"transfer";
+    this.cluster=p.cluster || (this.bar?localStorage.getItem("jobsCluster"):shared(clusterKey)) || "";
     this.jobs=[]; this.previous=new Map(); this.downloads=[]; this.items=[];
     this.on=p.on||machines().find(m=>m.name && focused()?.terminal?.startsWith(m.name+"/"))?.name
       ||machines().find(m=>m.name && m.layout==="ready")?.name||"";
@@ -48,13 +50,18 @@ export default class Tools extends View {
     this.draft=TextareaState.new({rows:8,placeholder:"Record a message, edit it here, then copy it."});
     if(checking())return;
     if(this.bar){
+      // Palette overlays have their own localStorage, separate from the sidebar.
+      if(this.cluster && shared(clusterKey)!==this.cluster)setShared(clusterKey,this.cluster);
       cx.spawn(async cx=>{
         for(;;){
           const action=await nextCommand();
           if(action==="dictate")dialog("voice");
-          if(action==="jobs"){
-            if(this.tool!=="jobs")this.switch(cx,"jobs");
-            else this.queue(cx);
+          if(action==="jobs" || action.startsWith("jobs.")){
+            const name=action.slice(5);
+            if(name && !this.jobs.some(r=>r.name===name))continue;
+            if(this.tool!=="jobs" || (name && this.selected()?.name!==name))
+              this.switch(cx,"jobs",name||undefined);
+            else this.queue(cx,this.selected()?.name);
           }
         }
       });
@@ -98,37 +105,66 @@ export default class Tools extends View {
     run("layout.resize",{id:"workspace-tools",px});
   }
 
+  selected(){
+    return this.jobs.find(r=>r.name===this.cluster) || this.jobs[0];
+  }
+
   checkQueue(cx){
-    // The first render often precedes the gateway layout handshake.
+    // Refresh every cluster even while a different tab is visible.
     if(this.topology!==machineState() || Date.now()-this.checkedAt>=60000)this.queue(cx);
   }
 
-  queue(cx){
-    if(this.polling)return;
-    this.topology=machineState();
-    this.polling=true;
+  showQueues(cx){
+    this.polling=this.monitors.some(m=>m.busy);
+    this.jobs=this.monitors.filter(m=>m.route.host || (m.result && m.result.error!=="No Slurm"))
+      .map(m=>({...(m.result||m.route),busy:m.busy}));
+    cx.notify();
+  }
+
+  queue(cx,only){
+    if(this.readingRoutes)return;
+    this.readingRoutes=true;
+    if(!only)this.topology=machineState();
     this.queueError="";
+    this.polling=true;
     cx.notify();
     cx.spawn(async cx=>{
+      let targets;
       try{
-        const targets=await routes();
-        if(!this.jobs.length)this.jobs=targets.filter(r=>r.host);
-        if(this.discover && targets.some(r=>r.host)){
-          this.discover=false;
-          this.tool="jobs";
-          this.sizeBar();
-        }
-        cx.notify();
-        const results=await Promise.all(targets.map(r=>inspect(r,this.previous,this.bar)));
-        this.jobs=results.filter(r=>r.host || r.error!=="No Slurm");
+        targets=await routes();
       }catch(e){
-        this.jobs=[];
+        this.jobs=[];this.monitors=[];
         this.queueError=String(e.message||e).slice(0,160);
-      }finally{
-        this.checkedAt=Date.now();
         this.polling=false;
         cx.notify();
+        return;
+      }finally{
+        this.readingRoutes=false;
+        if(!only)this.checkedAt=Date.now();
       }
+      if(this.discover && targets.some(r=>r.host)){
+        this.discover=false;
+        this.tool="jobs";
+        this.sizeBar();
+      }
+      // Preserve route order, but show each response as soon as it arrives.
+      const last=this.monitors||[];
+      this.monitors=targets.map(route=>{
+        const existing=last.find(({route:r})=>r.name===route.name && r.on===route.on && r.host===route.host);
+        if(existing)existing.route=route;
+        return existing||{route};
+      });
+      const multiple=targets.filter(r=>r.host).length>1;
+      const refresh=this.monitors.filter(m=>!m.busy && (!only || !m.result || m.route.name===only));
+      for(const m of refresh)m.busy=true;
+      this.showQueues(cx);
+      await Promise.all(refresh.map(async m=>{
+        const action=multiple?{name:"workspace-tools.jobs."+m.route.name,args:{}}:undefined;
+        try{m.result=await inspect(m.route,this.previous,this.bar,action);}
+        catch(e){m.result={...m.route,error:String(e.message||e).slice(0,160)};}
+        m.busy=false;
+        this.showQueues(cx);
+      }));
     });
   }
 
@@ -214,31 +250,46 @@ export default class Tools extends View {
     this.task(cx,()=>helper("voice",[mode,id]));
   }
 
-  switch(cx,tool){
+  switch(cx,tool,cluster){
     if(this.session)return;
+    const change=cluster!=null && this.selected()?.name!==cluster;
+    if(cluster!=null){
+      this.cluster=cluster;
+      if(this.bar){
+        localStorage.setItem("jobsCluster",cluster);
+        if(change)setShared(clusterKey,cluster);
+      }
+    }
     this.discover=false;
     this.error="";
-    this.tool=this.bar && this.tool===tool?"":tool;
+    this.tool=this.bar && this.tool===tool && !change?"":tool;
     if(this.bar){
       localStorage.setItem("section",this.tool);
       this.sizeBar();
     }
     if(this.tool==="transfer")this.transfers(cx);
-    if(this.tool==="jobs")this.queue(cx);
+    if(this.tool==="jobs")this.checkQueue(cx);
     cx.notify();
   }
 
   header(){
-    const {total,running,pending}=counts(this.jobs);
-    const label=jobsTitle(this.jobs);
-    const issue=this.queueError || this.jobs.find(r=>r.error)?.error;
-    const tip=issue || label+" · "+running+" running · "+pending+" pending";
+    const current=this.selected();
+    const multi=this.jobs.length>1;
+    const tabs=(this.jobs.length?this.jobs:[null]).map(r=>{
+      const {total,running,pending}=counts(r?[r]:[]);
+      const name=multi?r.name:jobsTitle(this.jobs);
+      const issue=this.queueError || r?.error;
+      const tip=issue || (r?.name||name)+" · "+running+" running · "+pending+" pending";
+      const suffix=issue?" !":r?.jobs && (multi||total)?" "+total:r?.busy?" …":"";
+      return button(multi?"jobs-"+r.name:"jobs",name+suffix,cx=>this.switch(cx,"jobs",r?.name),
+        this.tool==="jobs" && (!r || r===current),tip);
+    });
     const count=this.downloads.filter(active).length;
     return h_flex().h(36).gap(2).items_center().flex_none()
-      .child(button("jobs",label+(total?" "+total:issue?" !":""),cx=>this.switch(cx,"jobs"),this.tool==="jobs",tip))
-      .child(button("transfers","Transfers"+(count?" "+count:""),cx=>this.switch(cx,"transfer"),this.tool==="transfer"))
-      .child(button("voice","Dictate",cx=>this.bar?dialog("voice"):this.switch(cx,"voice"),this.tool==="voice"))
-      .child(div().flex_1())
+      .child(h_flex().id("tool-tabs").flex_1().min_w(0).items_center().gap(2).overflow_x_scroll()
+        .children(tabs)
+        .child(button("transfers","Transfers"+(count?" "+count:""),cx=>this.switch(cx,"transfer"),this.tool==="transfer"))
+        .child(button("voice","Dictate",cx=>this.bar?dialog("voice"):this.switch(cx,"voice"),this.tool==="voice")))
       .when(this.bar && this.tool==="transfer",e=>e.child(button("add","+",()=>dialog("transfer"),true,"New download")))
       .when(!this.bar,e=>e.child(button("done","Close",cx=>{
         if(this.recording)this.signal(cx,"cancel");
@@ -247,36 +298,43 @@ export default class Tools extends View {
   }
 
   scheduler(t){
-    const {total,running,pending,other}=counts(this.jobs);
+    const r=this.selected();
+    const busy=r?r.busy:this.polling;
+    const issue=this.queueError || r?.error;
+    const {total,running,pending,other}=counts(r?[r]:[]);
     const summary=total?running+" running  ·  "+pending+" pending"+(other?"  ·  "+other+" other":""):
-      this.polling?"Checking queue…":this.queueError || this.jobs.some(r=>r.error)?"Queue unavailable":
-      this.jobs.some(r=>r.jobs)?"No active jobs":"Slurm";
+      busy?"Checking queue…":issue?"Queue unavailable":r?.jobs?"No active jobs":"Slurm";
     return v_flex().flex_1().min_h(0).gap(4)
       .child(h_flex().flex_none().items_center().border_b(1).border_color(t.border).pb(4)
         .child(div().flex_1().pl(7).truncate().text_color(t.muted).child(summary))
-        .when(this.bar,e=>e.child(button("expand","Expand",()=>run("mod.open",{name:"workspace-tools"}),false,"Show the full queue")))
-        .child(button("refresh",this.polling?"Checking…":"Refresh",cx=>this.queue(cx),false,"Checks every minute and on reconnect")))
-      .child(v_flex().id("queue").flex_1().min_h(0).overflow_y_scrollbar().gap(6)
-        .when(!!this.queueError,e=>e.child(div().px(7).text_color(t.blocked).child(this.queueError)))
-        .when(!this.jobs.length && !this.polling && !this.queueError,e=>e.child(div().px(7).text_color(t.muted)
+        .when(this.bar,e=>e.child(button("expand","Expand",()=>dialog("jobs",{cluster:r?.name}),false,"Show the full queue")))
+        .child(button("refresh",busy?"Checking…":"Refresh",cx=>this.queue(cx,r?.name),false,"Checks every minute and on reconnect")))
+      .child(v_flex().id("queue-"+(r?.name||"empty")).flex_1().min_h(0).overflow_y_scrollbar().gap(2)
+        .when(!!issue,e=>e.child(div().px(7).text_color(t.blocked).child(issue)))
+        .when(!r && !busy && !issue,e=>e.child(div().px(7).text_color(t.muted)
           .child("No Slurm hosts found. Check your connection or configure a gateway in data/workspace-tools/routes.json.")))
-        .children(this.jobs.map((r,i)=>v_flex().gap(2).flex_none()
-          .when(!!r.error || this.jobs.length>1 || jobsTitle(this.jobs)==="Jobs",b=>b.child(div().px(7)
-            .text_color(r.error?t.blocked:t.muted).child(r.name+" · "+(r.error || (r.jobs?.length||0)+" jobs"))))
-          .children([...(r.jobs||[]),...(r.recent||[])].map(j=>this.jobRow(r,i,j,t))))));
+        .when(!!r && this.jobs.length===1 && jobsTitle(this.jobs)==="Jobs",e=>e.child(div().px(7)
+          .text_color(t.muted).child(r.name+" · "+total+" jobs")))
+        .children([...(r?.jobs||[]),...(r?.recent||[])].map(j=>this.jobRow(r,j,t))));
   }
 
-  jobRow(r,i,j,t){
+  jobRow(r,j,t){
     const active=!j.result && j.state==="RUNNING";
     const details=j.result || j.state+" · "+(j.state==="PENDING"?j.reason:j.elapsed);
-    return v_flex().id("job-"+i+"-"+j.id).py(5).px(7).gap(2).rounded(5).flex_none()
-      .cursor_pointer().hover(s=>s.bg(t.hover)).tooltip(r.name+" · "+j.partition+" · "+j.name+" · Open stdout")
+    const allocation=resourceLabel(j);
+    const models=j.models.map(m=>m.count+"× "+m.name);
+    const tip=[r.name,j.name,details,j.partition,allocation,...models,"Open stdout"].join(" · ");
+    return v_flex().id("job-"+r.name+"-"+j.id).py(5).pl(7).pr(13).gap(2).rounded(5).flex_none()
+      .cursor_pointer().hover(s=>s.bg(t.hover)).tooltip(tip)
       .on_click(()=>dialog("log",{id:j.id,route:r.name}))
       .child(h_flex().gap(6).items_center()
         .child(div().size(6).rounded(3).flex_none().bg(active?t.done:j.result?t.dim:t.working))
         .child(div().flex_1().min_w(0).truncate().font_medium().child(j.name))
         .child(div().flex_none().text_color(t.muted).child("#"+j.id)))
-      .child(div().pl(12).text_size(11).text_color(t.muted).truncate().child(details+" · "+j.partition));
+      .child(h_flex().pl(12).gap(6).text_size(11).text_color(t.muted).items_center()
+        .child(div().flex_1().min_w(0).truncate().child(details+" · "+j.partition))
+        .child(div().max_w(this.bar?202:350).truncate().font_medium()
+          .when(active && j.models.length>0,e=>e.text_color(t.foreground)).child(allocation)));
   }
 
   downloadsView(t){

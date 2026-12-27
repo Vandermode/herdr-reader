@@ -84,7 +84,7 @@ test("PDF prefetch works around the visible range only and discards stale genera
 
 function scheduler({exec,notify=()=>{},machines,readTextFile=async()=>"[]",home="/app"}){
   return new Function("exec","notify","machines","appHome","readTextFile",script("workspace-tools/jobs.js")+
-    ";return {routes,inspect,readLog,machineState,counts,jobsTitle}")(exec,notify,machines,()=>home,readTextFile);
+    ";return {routes,inspect,readLog,machineState,counts,jobsTitle,parseJobs,resourceLabel}")(exec,notify,machines,()=>home,readTextFile);
 }
 
 test("Slurm remains searchable when the sidebar is hidden and Downloads opens its own tool",()=>{
@@ -180,6 +180,111 @@ test("queue totals exclude recent jobs and do not mislabel multiple Slurm hosts"
   const groups=[group,{name:"lab",jobs:[{state:"COMPLETING"}]}];
   assert.equal(jobsTitle(groups),"Jobs");
   assert.deepEqual(counts(groups),{total:3,running:1,pending:1,other:1});
+});
+
+test("Slurm resource labels keep array identity and avoid counting typed GPUs twice",()=>{
+  const {parseJobs,resourceLabel}=scheduler({});
+  const jobs=parseJobs([
+    "900|pending|PENDING|0:00|(Priority)|gpu|900|2-7%2|4|cpu=4,mem=28G,gres/gpu:a100=1",
+    "812|train|fold|RUNNING|2:31|node|gpu|801|0|5|cpu=6,mem=90G,gres/gpu=2,gres/gpu:nvidia_h100_80gb_hbm3=2",
+    "810|cpu-only|RUNNING|0:01|node|batch|810|N/A|8|cpu=8,mem=4G,billing=8",
+    "811|missing|RUNNING|0:01|node|other|811|N/A|2|N/A"
+  ].join("\n"));
+  assert.deepEqual(jobs.map(j=>j.id),["801_0","810","811","900_[2-7%2]"]);
+  assert.equal(jobs[0].name,"train|fold");
+  assert.deepEqual(jobs[0].models,[{name:"nvidia_h100_80gb_hbm3",count:2}]);
+  assert.deepEqual(jobs.map(resourceLabel),[
+    "2× H100 · CPU 6 · 90G RAM","GPU 0 · CPU 8 · 4G RAM","GPU — · CPU 2","Req. 1× A100 · CPU 4 · 28G RAM"
+  ]);
+});
+
+test("local SSH is opt-in and only transport errors retry through the configured gateway",async()=>{
+  let code=255,stderr="connection refused";
+  const calls=[];
+  const api=scheduler({machines:()=>[{name:null,layout:"ready"},{name:"lab",layout:"ready"}],
+    readTextFile:async()=>JSON.stringify([{name:"one",on:"lab",host:"one.test",preferLocalSSH:true,key:"/lab/key"},
+                                        {name:"two",on:"lab",host:"two.test"}]),
+    exec:async(cmd,args,{on})=>{
+      calls.push(on);
+      assert.equal(cmd,"ssh");
+      assert.ok(args.includes("StrictHostKeyChecking=yes"));
+      assert.equal(args.includes("-i"),on==="lab" && args.includes("one.test"));
+      if(on===null)return {code,stderr,stdout:""};
+      return {code:0,stdout:""};
+    }});
+  const [one,two]=await api.routes();
+  await api.inspect(one,new Map());
+  await api.inspect(two,new Map());
+  assert.deepEqual(calls.splice(0),[null,"lab","lab"]);
+  stderr="Host key verification failed.";
+  assert.match((await api.inspect(one,new Map())).error,/verification failed/);
+  code=0;
+  await api.inspect(one,new Map());
+  assert.deepEqual(calls,[null,null]);
+});
+
+test("cluster tabs switch from cache, isolate failures and refresh only the selected host",async()=>{
+  const calls=[],saved={};
+  let fail=false,release;
+  const slow=new Promise(r=>{release=r;});
+  const api=scheduler({machines:()=>[],readTextFile:async()=>"[]"});
+  const routes=async()=>[{name:"East",on:"lab",host:"east.test"},{name:"West",on:"lab",host:"west.test"}];
+  const inspect=async (r,previous,announce,action)=>{
+    assert.equal(action.name,"workspace-tools.jobs."+r.name);
+    calls.push(r.name);
+    if(r.name==="East")await slow;
+    if(fail && r.name==="West")return {...r,error:"offline"};
+    return {...r,jobs:[{id:"17",state:r.name==="East"?"RUNNING":"PENDING"}]};
+  };
+  const shared={};
+  const Tools=new Function("View","run","localStorage","routes","inspect","machineState","setShared",
+    script("workspace-tools/main.js").replace("default class Tools","class Tools")+";return Tools")(
+    class {},()=>{},{setItem:(k,v)=>{saved[k]=v;}},routes,inspect,api.machineState,(k,v)=>{shared[k]=v;});
+  const v=Object.assign(new Tools(),{bar:true,tool:"jobs",jobs:[],previous:new Map()});
+  const cx={notify(){},spawn:fn=>{cx.pending=fn(cx);}};
+  v.queue(cx);
+  const initial=cx.pending;
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(v.selected().busy,true);
+  v.switch(cx,"jobs","West");
+  assert.equal(v.selected().jobs[0].state,"PENDING");
+  assert.equal(v.selected().busy,false);
+  assert.deepEqual(saved,{section:"jobs",jobsCluster:"West"});
+  assert.equal(shared["workspace-tools.jobsCluster"],"West");
+  release();await initial;
+  assert.equal(v.selected().name,"West");
+  v.switch(cx,"jobs","East");
+  assert.equal(v.selected().jobs[0].state,"RUNNING");
+  v.switch(cx,"jobs","West");
+  assert.deepEqual(calls,["East","West"]);
+  fail=true;
+  v.queue(cx,v.selected().name);await cx.pending;
+  assert.deepEqual(calls,["East","West","West"]);
+  assert.equal(v.selected().error,"offline");
+  assert.equal(v.jobs[0].jobs[0].state,"RUNNING");
+  v.switch(cx,"jobs","West");
+  assert.equal(v.tool,"");
+  v.checkedAt-=61000;
+  v.checkQueue(cx);await cx.pending;
+  assert.deepEqual(calls.slice(-2),["East","West"]);
+});
+
+test("Slurm accounts for an array task that finishes between queue polls",async()=>{
+  const notices=[],route={name:"East",on:"lab"},previous=new Map();
+  let rows="54|train|PENDING|0:00|(Priority)|gpu|51|3|4|cpu=4,gres/gpu=1";
+  const api=scheduler({notify:n=>notices.push(n),exec:(cmd,args)=>{
+    if(args.join(" ").includes("sacct")){
+      assert.match(args.join(" "),/AllocTRES/);
+      return {code:0,stdout:"51_3|COMPLETED|0:0|0:23|cpu=6,mem=32G,gres/gpu=1,gres/gpu:nvidia_h200=1"};
+    }
+    return {code:0,stdout:rows};
+  }});
+  await api.inspect(route,previous);
+  rows="";
+  const action={name:"workspace-tools.jobs.East",args:{}};
+  const panel=await api.inspect(route,previous,true,action);
+  assert.equal(api.resourceLabel(panel.recent[0]),"1× H200 · CPU 6 · 32G RAM");
+  assert.equal(notices[0].action.name,action.name);
 });
 
 test("Slurm state transitions skip failed probes, use accounting and only allow numeric log targets",async()=>{

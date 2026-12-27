@@ -40,20 +40,35 @@ to Reader's single preview dock and the existing Herdr Core connection.
   It checks for changes, joins unique soft wraps, and tries a bounded search below the
   terminal folder for missing relative paths. The preview reads the first 1 MiB.
   Logs ending in .log, .out or .err follow the last 256 KiB until paused.
-- Find **Jobs** below Agents. With a single configured cluster such as ORIX,
-  the button reads **ORIX Jobs** and opens on first use. Click again to
-  collapse it. Herdr remembers your choice. **Expand** shows the full queue.
-  Even with the sidebar hidden, open **Search or run** (Ctrl/Cmd-Shift-P),
-  type `orix` or `slurm` and select **Slurm Jobs**.
-  The queue refreshes on connection changes, every minute and on **Refresh**.
-  It uses sacct for completion notices. Select a job to follow stdout
-  when Slurm reports an accessible path. The last eight departures per host remain
-  in the current session. Log contents stay out of notifications.
-- For a cluster behind a connected gateway, create a private
-  `data/workspace-tools/routes.json` in the Herdr app directory, for example
-  `[{"name":"Compute","on":"lab","host":"user@login.example.org","key":"/home/user/.ssh/cluster"}]`.
-  The key path belongs to the gateway. SSH uses batch mode and strict host-key
-  checking. The optional key is unnecessary for a configured SSH alias.
+- Find **Jobs** below Agents. A single configured cluster gets a label such as
+  **ORIX Jobs**. Multiple clusters get separate tabs with live counts. Select a
+  tab to see its queue, select it again to collapse it, or use **Expand** for
+  more space. Herdr remembers the last sidebar selection. **Refresh** checks the
+  selected cluster. All clusters refresh every minute and on connection changes.
+  With the sidebar hidden, open **Search or run** (Ctrl/Cmd-Shift-P) and choose
+  **Slurm Jobs**. A shortcut can target a named tab with `workspace-tools.jobs.Compute`.
+- Job rows show GPU count and model, CPUs and system RAM reported by Slurm.
+  **Req.** marks pending requests. An untyped GPU count means the scheduler
+  has supplied no model. Hover for the full GPU name and partition. Select a
+  job to follow stdout when the output file is accessible. Completion notices
+  use `sacct` and omit log contents. Each cluster keeps its last eight departures
+  during the session.
+- To monitor clusters through a connected workstation, add one entry per cluster
+  to a private `data/workspace-tools/routes.json` in the Herdr app directory.
+  Use a unique name for each cluster. For example
+
+  ```json
+  [
+    {"name":"Compute","on":"lab","host":"user@login.example.org","key":"/home/user/.ssh/cluster"},
+    {"name":"Batch","on":"lab","host":"batch.example.org"}
+  ]
+  ```
+
+  The optional key path belongs to the gateway. To try SSH from the local Core
+  first, add `"preferLocalSSH": true` to that route and configure the host in
+  that machine's SSH config. Both paths use batch mode and strict host key
+  checking. A local connection failure can fall back to the gateway. A host
+  key mismatch or an empty queue never triggers a retry.
 - Use **Download** in Reader or **Transfers → +** to browse a connected machine.
   Ctrl/Cmd-click on other remote files and folders opens the same dialog. Pick a
   local destination. Core owns each Python 3 worker via `hc run --bg --rm` with
