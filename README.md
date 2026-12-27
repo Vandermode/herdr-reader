@@ -43,8 +43,9 @@ to Reader's single preview dock and the existing Herdr Core connection.
 - Find **Jobs** below Agents. A single configured cluster gets a label such as
   **ORIX Jobs**. Multiple clusters get separate tabs with live counts. Select a
   tab to see its queue, select it again to collapse it, or use **Expand** for
-  more space. Herdr remembers the last sidebar selection. **Refresh** checks the
-  selected cluster. All clusters refresh every minute and on connection changes.
+  more space. Herdr remembers your tab and the panel height you set by dragging
+  its edge. **Refresh** checks the selected cluster. All clusters refresh every
+  minute and on connection changes.
   With the sidebar hidden, open **Search or run** (Ctrl/Cmd-Shift-P) and choose
   **Slurm Jobs**. A shortcut can target a named tab with `workspace-tools.jobs.Compute`.
 - Job rows show GPU count and model, CPUs and system RAM reported by Slurm.

@@ -142,9 +142,9 @@ test("a configured cluster opens on first use, retries on connect and respects a
     }
   });
   const sizes=[],saved={};
-  const Tools=new Function("View","run","localStorage","routes","inspect","machineState",
+  const Tools=new Function("View","run","localStorage","layout","routes","inspect","machineState",
     script("workspace-tools/main.js").replace("default class Tools","class Tools")+";return Tools")(
-    class {},(_,a)=>sizes.push(a.px),{setItem:(k,v)=>{saved[k]=v;}},api.routes,api.inspect,api.machineState);
+    class {},(_,a)=>sizes.push(a.px),{getItem:k=>saved[k],setItem:(k,v)=>{saved[k]=v;}},()=>null,api.routes,api.inspect,api.machineState);
   const view=Object.assign(new Tools(),{jobs:[],previous:new Map(),tool:"",discover:true,bar:true});
   const cx={notify(){},spawn:f=>{cx.pending=f(cx);}};
   view.queue(cx);await cx.pending;
@@ -236,10 +236,11 @@ test("cluster tabs switch from cache, isolate failures and refresh only the sele
     if(fail && r.name==="West")return {...r,error:"offline"};
     return {...r,jobs:[{id:"17",state:r.name==="East"?"RUNNING":"PENDING"}]};
   };
-  const shared={};
-  const Tools=new Function("View","run","localStorage","routes","inspect","machineState","setShared",
+  const shared={},sizes=[];
+  const Tools=new Function("View","run","localStorage","layout","routes","inspect","machineState","setShared",
     script("workspace-tools/main.js").replace("default class Tools","class Tools")+";return Tools")(
-    class {},()=>{},{setItem:(k,v)=>{saved[k]=v;}},routes,inspect,api.machineState,(k,v)=>{shared[k]=v;});
+    class {},(_,a)=>sizes.push(a.px),{getItem:k=>saved[k],setItem:(k,v)=>{saved[k]=v;}},
+    ()=>({children:[{id:"workspace-tools",size:{px:278}}]}),routes,inspect,api.machineState,(k,v)=>{shared[k]=v;});
   const v=Object.assign(new Tools(),{bar:true,tool:"jobs",jobs:[],previous:new Map()});
   const cx={notify(){},spawn:fn=>{cx.pending=fn(cx);}};
   v.queue(cx);
@@ -264,6 +265,9 @@ test("cluster tabs switch from cache, isolate failures and refresh only the sele
   assert.equal(v.jobs[0].jobs[0].state,"RUNNING");
   v.switch(cx,"jobs","West");
   assert.equal(v.tool,"");
+  assert.deepEqual(sizes,[38]); // Switching between clusters never resized the panel.
+  v.switch(cx,"jobs","East");
+  assert.deepEqual(sizes,[38,278]);
   v.checkedAt-=61000;
   v.checkQueue(cx);await cx.pending;
   assert.deepEqual(calls.slice(-2),["East","West"]);

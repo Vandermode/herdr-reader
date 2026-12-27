@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Textarea, TextareaState, Editor, EditorState } from "gpui-base";
-import { appHome, exec, props, run, theme, checking, focused, machines, openOverlay, closeOverlay, notify, pickFolder, setShared, shared, nextCommand } from "herdr";
+import { appHome, exec, props, run, theme, layout, checking, focused, machines, openOverlay, closeOverlay, notify, pickFolder, setShared, shared, nextCommand } from "herdr";
 import { inspect, routes, readLog, machineState, counts, jobsTitle, resourceLabel } from "./jobs.js";
 
 async function helper(name,args,timeout=15000){
@@ -22,6 +22,14 @@ function progress(j){
   if(!j.total || j.status==="Completed")return j.status;
   const speed=j.speed&&active(j)?" · "+readable(j.speed)+"/s · "+Math.ceil((j.total-j.done)/j.speed)+"s":"";
   return j.status+" "+Math.floor(100*j.done/j.total)+"% · "+readable(j.total)+speed;
+}
+
+function barHeight(node){
+  if(node?.id==="workspace-tools")return node.size?.px;
+  for(const child of node?.children||[]){
+    const px=barHeight(child);
+    if(px!=null)return px;
+  }
 }
 
 const clusterKey="workspace-tools.jobsCluster";
@@ -65,7 +73,7 @@ export default class Tools extends View {
           }
         }
       });
-      if(this.tool)this.sizeBar();
+      if(this.tool && !(barHeight(layout())>38))this.sizeBar();
       this.queue(cx);
       this.transfers(cx);
       cx.timer.every(2500,cx=>{
@@ -99,9 +107,15 @@ export default class Tools extends View {
     });
   }
 
-  sizeBar(){
-    // Leave space for three complete rows at the standard text size.
-    const px=this.tool==="jobs"?226:this.tool?202:38;
+  sizeBar(previous){
+    // The user can drag the shared jobs panel taller or shorter.
+    if(previous==="jobs"){
+      const height=barHeight(layout());
+      if(height>38)localStorage.setItem("jobsHeight",String(height));
+    }
+    const saved=Number(localStorage.getItem("jobsHeight"));
+    const jobsHeight=Number.isFinite(saved) && saved>38?saved:226;
+    const px=this.tool==="jobs"?jobsHeight:this.tool?202:38;
     run("layout.resize",{id:"workspace-tools",px});
   }
 
@@ -262,10 +276,11 @@ export default class Tools extends View {
     }
     this.discover=false;
     this.error="";
-    this.tool=this.bar && this.tool===tool && !change?"":tool;
+    const previous=this.tool;
+    this.tool=this.bar && previous===tool && !change?"":tool;
     if(this.bar){
       localStorage.setItem("section",this.tool);
-      this.sizeBar();
+      if(previous!==this.tool)this.sizeBar(previous);
     }
     if(this.tool==="transfer")this.transfers(cx);
     if(this.tool==="jobs")this.checkQueue(cx);
